@@ -22,6 +22,11 @@ def _number(value: str) -> float | None:
         return None
 
 
+def _numeric_text(value: str) -> float | None:
+    match = re.fullmatch(rf"\s*({_NUMBER})(?:\s+(?:บาท|บาก))?\s*", value)
+    return _number(match.group(1)) if match else None
+
+
 def _blocks(pages: Iterable[PageResult]) -> list[tuple[str, float, float | None]]:
     output: list[tuple[str, float, float | None]] = []
     for page in pages:
@@ -51,25 +56,28 @@ def _party(lines: list[str], role: str, tax_id: str | None, phone: str | None) -
     return PartyData(name=name, tax_id=tax_id, address=address, phone=phone)
 
 
-def _value_after_label(blocks: list[tuple[str, float, float | None]], label: str) -> float | None:
+def _value_after_label(
+    blocks: list[tuple[str, float, float | None]], labels: tuple[str, ...]
+) -> float | None:
     for index, (text, y, _) in enumerate(blocks):
-        if label not in text:
+        if not any(label in text for label in labels):
             continue
+        prefer_before = any("ยอดรวม" in label for label in labels)
         nearby = sorted(
             blocks[:index] + blocks[index + 1 :],
             key=lambda item: (
                 abs(item[1] - y),
                 0
-                if ((label == "ยอดรวม" and item[1] <= y) or (label != "ยอดรวม" and item[1] >= y))
+                if ((prefer_before and item[1] <= y) or (not prefer_before and item[1] >= y))
                 else 1,
             ),
         )
         for candidate, candidate_y, _ in nearby:
             if abs(candidate_y - y) > 55:
                 break
-            value = _first_match(rf"^({_NUMBER})$", candidate)
+            value = _numeric_text(candidate)
             if value is not None:
-                return _number(value)
+                return value
     return None
 
 
@@ -126,21 +134,31 @@ def _items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
 def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> StructuredDocument:
     blocks = _blocks(pages)
     lines = [text for text, _, _ in blocks]
-    joined = "\n".join(lines)
+    joined = "\n".join(page.extracted_text for page in pages)
     tax_ids = re.findall(r"(?<!\d)\d{13}(?!\d)", joined)
     phones = re.findall(r"(?<!\d)0\d{8,9}(?!\d)", joined)
-    date = _first_match(r"วันที่\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{4})", joined)
-    invoice_number = _first_match(r"(?:เลขที่|เลงที)\s*([A-Za-z0-9-]+)", joined)
-    subtotal = _value_after_label(blocks, "มูลค่ารวมก่อน")
-    vat_amount = _value_after_label(blocks, "ภาษีมูลค่าเพิ่ม")
-    grand_total = _value_after_label(blocks, "ยอดรวม")
+    date = _first_match(r"วันที่\s*:?\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{4})", joined)
+    invoice_number = _first_match(r"(?:เลขที่|เลงที|เลที่)\s*([A-Za-z0-9-]+)", joined)
+    invoice_number = invoice_number or _first_match(r"\b((?:IN|IV|RC|QT)-[0-9]+)\b", joined)
+    subtotal = _value_after_label(
+        blocks,
+        ("มูลค่ารวมก่อน", "รวมเป็นเงิน", "รวมเป็นเง็น", "มูลค่าที่คำนวณภาษี"),
+    )
+    vat_amount = _value_after_label(
+        blocks,
+        ("ภาษีมูลค่าเพิ่ม", "จำนวนภาษีมูลค่าเพิ่ม", "จำนวนภาษีนูลค่าเพิ่ม", "จำนวนภาษีนูลค่ำเพิ่ม"),
+    )
+    grand_total = _value_after_label(
+        blocks,
+        ("ยอดรวม", "จำนวนเงินรวมทั้งสิ้น", "จำนวนเงินทั้งสิ้น", "จำนวนเง็นรวมทั้งสิ้น"),
+    )
     if subtotal is not None and vat_amount is not None:
         expected_total = subtotal + vat_amount
         if grand_total is None or abs(grand_total - expected_total) > 0.02:
             matching_totals = [
                 value
                 for text, _, _ in blocks
-                if (value := _number(text)) is not None
+                if (value := _numeric_text(text)) is not None
                 and abs(value - expected_total) <= 0.02
             ]
             grand_total = matching_totals[0] if matching_totals else None
