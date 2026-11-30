@@ -23,6 +23,7 @@ from app.schemas import (
     HealthResponse,
     ModelInformation,
     ResponseType,
+    ResponseSchema,
     StructuredDocument,
 )
 
@@ -100,6 +101,7 @@ def _process_document(
     kind: str,
     document_type: DocumentType,
     response_type: ResponseType,
+    response_schema: ResponseSchema,
 ) -> DocumentResult:
     started = time.perf_counter()
     pages = []
@@ -112,7 +114,7 @@ def _process_document(
     finally:
         path.unlink(missing_ok=True)
     warnings = sorted({warning for page in pages for warning in page.warnings})
-    return DocumentResult(
+    result = DocumentResult(
         job_id=str(uuid.uuid4()),
         document_type=document_type,
         response_type=response_type,
@@ -123,6 +125,8 @@ def _process_document(
         structured_data=StructuredDocument(document_type=document_type),
         warnings=warnings,
     )
+    result.response_schema = response_schema
+    return result
 
 
 def _as_text(result: DocumentResult) -> str:
@@ -136,6 +140,9 @@ async def ocr(
     file: Annotated[UploadFile, File(description="PDF, JPEG, or PNG")],
     document_type: Annotated[DocumentType, Form()] = DocumentType.general,
     response_type: Annotated[ResponseType, Query(description="Response format")]=ResponseType.json,
+    response_schema: Annotated[
+        ResponseSchema, Query(alias="schema", description="Response schema")
+    ] = ResponseSchema.raw_ocr,
 ) -> DocumentResult | PlainTextResponse:
     provider: PaddleOCRProvider = app.state.ocr_provider
     if not provider.ready:
@@ -147,7 +154,13 @@ async def ocr(
     try:
         kind = detect_document_kind(path, file.filename, file.content_type)
         result = await run_in_threadpool(
-            _process_document, provider, path, kind, document_type, response_type
+            _process_document,
+            provider,
+            path,
+            kind,
+            document_type,
+            response_type,
+            response_schema,
         )
         if response_type == ResponseType.text:
             return PlainTextResponse(

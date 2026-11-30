@@ -21,6 +21,11 @@ class ResponseType(str, Enum):
     text = "text"
 
 
+class ResponseSchema(str, Enum):
+    raw_ocr = "raw_ocr"
+    tax_invoice_v1 = "tax_invoice_v1"
+
+
 class Point(BaseModel):
     x: float
     y: float
@@ -95,6 +100,7 @@ class DocumentResult(BaseModel):
     job_id: str
     document_type: DocumentType
     response_type: ResponseType = ResponseType.json
+    response_schema: ResponseSchema = Field(default=ResponseSchema.raw_ocr, alias="schema")
     status: str = "completed"
     page_count: int
     pages: list[PageResult]
@@ -103,6 +109,8 @@ class DocumentResult(BaseModel):
     structured_data: StructuredDocument
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+
+    model_config = {"populate_by_name": True}
 
 
 class HealthResponse(BaseModel):

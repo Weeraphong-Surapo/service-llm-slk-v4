@@ -62,6 +62,7 @@ def test_real_multipart_api_path_with_fake_inference_boundary():
         assert payload["status"] == "completed"
         assert payload["document_type"] == "tax_invoice"
         assert payload["response_type"] == "json"
+        assert payload["schema"] == "raw_ocr"
         assert payload["structured_data"]["schema_version"] == "1.0"
         assert payload["structured_data"]["document_type"] == "tax_invoice"
         assert payload["structured_data"]["extraction_status"] == "not_available"
@@ -84,6 +85,28 @@ def test_text_response_format():
         assert response.headers["content-type"].startswith("text/plain")
         assert response.headers["x-response-type"] == "text"
         assert response.text == "Page 1\nใบกำกับภาษี"
+
+
+def test_tax_invoice_response_schema_selector():
+    with TestClient(app) as client:
+        app.state.ocr_provider = FakeProvider()
+        response = client.post(
+            "/api/v1/ocr?schema=tax_invoice_v1",
+            data={"document_type": "tax_invoice"},
+            files={"file": ("thai.png", _png(), "image/png")},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["schema"] == "tax_invoice_v1"
+
+
+def test_unknown_response_schema_is_rejected():
+    with TestClient(app) as client:
+        app.state.ocr_provider = FakeProvider()
+        response = client.post(
+            "/api/v1/ocr?schema=unknown_v1",
+            files={"file": ("thai.png", _png(), "image/png")},
+        )
+        assert response.status_code == 422
 
 
 def test_invalid_signature_is_rejected():
