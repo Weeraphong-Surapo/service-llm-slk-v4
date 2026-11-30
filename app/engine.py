@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.metadata
+import logging
+import os
 import threading
 from collections.abc import Mapping
 from typing import Any
@@ -10,6 +12,8 @@ from PIL import Image
 
 from app.config import Settings
 from app.schemas import BoundingBox, ModelInformation, PageResult, Point, TextBlock
+
+logger = logging.getLogger(__name__)
 
 
 class ModelUnavailableError(RuntimeError):
@@ -28,6 +32,10 @@ class PaddleOCRProvider:
 
     def initialize(self) -> None:
         try:
+            # PaddleOCR 3.7 + PaddlePaddle CPU can enter an unsupported
+            # oneDNN/PIR path for PP-OCRv5. Keep this workaround CPU-only.
+            if self.settings.device == "cpu":
+                os.environ["FLAGS_enable_pir_api"] = "0"
             import paddle
             from paddleocr import PaddleOCR
 
@@ -47,12 +55,14 @@ class PaddleOCRProvider:
                 use_doc_orientation_classify=False,
                 use_doc_unwarping=False,
                 use_textline_orientation=False,
+                enable_mkldnn=self.settings.device != "cpu",
             )
             self.ready = True
             self.error = None
         except Exception as exc:  # model diagnostics must remain visible through health
             self.ready = False
             self.error = f"{type(exc).__name__}: {exc}"
+            logger.exception("PaddleOCR initialization failed")
 
     def model_information(self) -> ModelInformation:
         return ModelInformation(

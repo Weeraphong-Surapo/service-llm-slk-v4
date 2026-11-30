@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import logging
 import tempfile
 import time
 import uuid
@@ -21,6 +22,8 @@ from app.schemas import (
     HealthResponse,
     ModelInformation,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -142,4 +145,5 @@ async def ocr(
         raise
     except Exception as exc:
         path.unlink(missing_ok=True)
+        logger.exception("OCR processing failed for uploaded document")
         raise HTTPException(status_code=500, detail=f"OCR processing failed: {type(exc).__name__}") from exc
