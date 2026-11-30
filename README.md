@@ -1,6 +1,6 @@
 # OCR Engine Service — Phase 1
 
-Standalone FastAPI + PaddleOCR GPU service for Thai/English PDF, JPEG, and PNG documents.
+Standalone FastAPI + PaddleOCR service for Thai/English PDF, JPEG, and PNG documents. GPU is the production target; a separate CPU Compose profile is provided for functional OCR testing.
 
 Implemented now:
 
@@ -10,6 +10,7 @@ Implemented now:
 - Normalized Pydantic output: text, confidence, quadrilateral boxes, warnings
 - GPU/model diagnostics and model listing
 - Docker Compose declaration for one NVIDIA GPU
+- Separate CPU Dockerfile/Compose for OCR functional testing without NVIDIA
 
 Intentionally deferred: Redis/async job endpoints, retries/DLQ/cancellation, PP-StructureV3/tables, VLM, business rules, authentication, Qdrant, and Excel.
 
@@ -44,6 +45,19 @@ curl http://localhost:8000/api/v1/health/gpu
 First startup downloads official models into the persistent `paddle-model-cache` volume and can take several minutes. Keep Uvicorn at one worker to avoid loading duplicate models.
 
 Run the target checks in `scripts/verify_gpu.sh`, then test a real Thai image and PDF. See `docs/phase-1-architecture.md` for compatibility rationale and acceptance gates.
+
+## CPU-only test deployment
+
+The GPU deployment remains unchanged. For a CPU-only functional test on an x86_64 Linux server:
+
+```bash
+docker compose -f docker-compose.cpu.yml build
+docker compose -f docker-compose.cpu.yml up -d
+curl http://localhost:8001/api/v1/health
+curl http://localhost:8001/api/v1/health/gpu
+```
+
+The CPU image installs `paddlepaddle==3.3.0`, does not request NVIDIA GPUs, and stores downloaded models in a separate volume. It can verify real OCR output but must not be used as evidence for GPU throughput, VRAM, or the 50-user production target. CPU OCR is expected to be slower, especially for multi-page PDFs.
 
 ## Local structural tests (non-NVIDIA)
 

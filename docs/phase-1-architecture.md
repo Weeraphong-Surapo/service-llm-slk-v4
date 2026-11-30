@@ -51,6 +51,10 @@ The endpoint is synchronous only for Phase 1 verification. Redis queue, asynchro
 
 The API process must run with one Uvicorn worker. Multiple Uvicorn workers would load duplicate GPU models. GPU inference concurrency starts at one and must only be raised after benchmarking.
 
+## CPU functional-test mode
+
+`Dockerfile.cpu` and `docker-compose.cpu.yml` provide a separate x86_64 Linux CPU deployment. It installs `paddlepaddle==3.3.0`, sets `OCR_DEVICE=cpu`, does not request an NVIDIA runtime, and listens on port 8001 by default. This mode is for real OCR functional checks only; it does not validate CUDA, GPU memory, throughput, or production capacity.
+
 ## Target acceptance gate
 
 Before calling Phase 1 GPU-ready on Ubuntu:
