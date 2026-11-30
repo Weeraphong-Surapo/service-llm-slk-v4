@@ -19,7 +19,7 @@ Intentionally deferred: Redis/async job endpoints, retries/DLQ/cancellation, PP-
 - `GET /api/v1/health`
 - `GET /api/v1/health/gpu`
 - `GET /api/v1/models`
-- `POST /api/v1/ocr` (`multipart/form-data`: `file`, optional `document_type`)
+- `POST /api/v1/ocr` (`multipart/form-data`: `file`, optional `document_type`; query `response_type=json|text`)
 - Swagger: `GET /docs`
 
 Example:
@@ -29,6 +29,17 @@ curl -F 'file=@thai-invoice.pdf' \
   -F 'document_type=tax_invoice' \
   http://localhost:8000/api/v1/ocr
 ```
+
+JSON is the default and includes `response_type: "json"`. For plain text output:
+
+```bash
+curl -X POST \
+  -F 'file=@thai-invoice.pdf' \
+  -F 'document_type=tax_invoice' \
+  'http://localhost:8000/api/v1/ocr?response_type=text'
+```
+
+Text responses use `Content-Type: text/plain` and the `X-Response-Type: text` header.
 
 ## Target deployment
 

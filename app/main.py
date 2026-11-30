@@ -9,8 +9,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import PlainTextResponse
 
 from app.config import settings
 from app.document import DocumentValidationError, detect_document_kind, iter_document_pages
@@ -21,6 +22,7 @@ from app.schemas import (
     GPUHealthResponse,
     HealthResponse,
     ModelInformation,
+    ResponseType,
 )
 
 logger = logging.getLogger(__name__)
@@ -96,6 +98,7 @@ def _process_document(
     path: Path,
     kind: str,
     document_type: DocumentType,
+    response_type: ResponseType,
 ) -> DocumentResult:
     started = time.perf_counter()
     pages = []
@@ -111,6 +114,7 @@ def _process_document(
     return DocumentResult(
         job_id=str(uuid.uuid4()),
         document_type=document_type,
+        response_type=response_type,
         page_count=len(pages),
         pages=pages,
         processing_time=time.perf_counter() - started,
@@ -119,11 +123,18 @@ def _process_document(
     )
 
 
+def _as_text(result: DocumentResult) -> str:
+    return "\n\n".join(
+        f"Page {page.page_number}\n{page.extracted_text}" for page in result.pages
+    )
+
+
 @app.post("/api/v1/ocr", response_model=DocumentResult)
 async def ocr(
     file: Annotated[UploadFile, File(description="PDF, JPEG, or PNG")],
     document_type: Annotated[DocumentType, Form()] = DocumentType.general,
-) -> DocumentResult:
+    response_type: Annotated[ResponseType, Query(description="Response format")]=ResponseType.json,
+) -> DocumentResult | PlainTextResponse:
     provider: PaddleOCRProvider = app.state.ocr_provider
     if not provider.ready:
         raise HTTPException(
@@ -133,7 +144,16 @@ async def ocr(
     path = await _save_upload(file)
     try:
         kind = detect_document_kind(path, file.filename, file.content_type)
-        return await run_in_threadpool(_process_document, provider, path, kind, document_type)
+        result = await run_in_threadpool(
+            _process_document, provider, path, kind, document_type, response_type
+        )
+        if response_type == ResponseType.text:
+            return PlainTextResponse(
+                content=_as_text(result),
+                media_type="text/plain",
+                headers={"X-Response-Type": ResponseType.text.value},
+            )
+        return result
     except DocumentValidationError as exc:
         path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=str(exc)) from exc

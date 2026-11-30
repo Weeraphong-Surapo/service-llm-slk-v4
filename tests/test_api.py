@@ -61,11 +61,25 @@ def test_real_multipart_api_path_with_fake_inference_boundary():
         payload = response.json()
         assert payload["status"] == "completed"
         assert payload["document_type"] == "tax_invoice"
+        assert payload["response_type"] == "json"
         assert payload["page_count"] == 1
         assert payload["pages"][0]["extracted_text"] == "ใบกำกับภาษี"
         assert len(payload["pages"][0]["bounding_boxes"][0]["points"]) == 4
         assert payload["pages"][0]["tables"] == []
         assert payload["pages"][0]["layout"] == []
+
+
+def test_text_response_format():
+    with TestClient(app) as client:
+        app.state.ocr_provider = FakeProvider()
+        response = client.post(
+            "/api/v1/ocr?response_type=text",
+            files={"file": ("thai.png", _png(), "image/png")},
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith("text/plain")
+        assert response.headers["x-response-type"] == "text"
+        assert response.text == "Page 1\nใบกำกับภาษี"
 
 
 def test_invalid_signature_is_rejected():

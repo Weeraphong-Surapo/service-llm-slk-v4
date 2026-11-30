@@ -16,6 +16,11 @@ class DocumentType(str, Enum):
     general = "general"
 
 
+class ResponseType(str, Enum):
+    json = "json"
+    text = "text"
+
+
 class Point(BaseModel):
     x: float
     y: float
@@ -55,6 +60,7 @@ class ModelInformation(BaseModel):
 class DocumentResult(BaseModel):
     job_id: str
     document_type: DocumentType
+    response_type: ResponseType = ResponseType.json
     status: str = "completed"
     page_count: int
     pages: list[PageResult]
