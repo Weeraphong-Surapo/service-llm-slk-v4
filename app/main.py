@@ -118,23 +118,35 @@ def _process_document(
     finally:
         path.unlink(missing_ok=True)
     warnings = sorted({warning for page in pages for warning in page.warnings})
-    structured_data = (
-        extract_tax_invoice(pages, prompt)
-        if response_schema == ResponseSchema.tax_invoice_v1
-        else StructuredDocument(document_type=document_type)
-    )
-    if settings.llm_enabled and prompt and response_schema == ResponseSchema.tax_invoice_v1:
-        ocr_text = "\n\n".join(page.extracted_text for page in pages)
-        try:
-            llm_result = OpenAICompatibleExtractor(settings).extract_tax_invoice(ocr_text, prompt)
-            structured_data.data = llm_result.data
-            structured_data.extraction_status = "completed"
-            structured_data.warnings = [
-                warning for warning in structured_data.warnings if warning != "prompt_received"
-            ]
-        except LLMExtractionError:
-            structured_data.warnings.append("llm_extraction_failed_using_rules")
-            logger.exception("Optional LLM extraction failed; retaining rule-based result")
+    structured_documents = []
+    if response_schema == ResponseSchema.tax_invoice_v1:
+        for page in pages:
+            document = extract_tax_invoice([page], prompt)
+            if settings.llm_enabled and prompt:
+                try:
+                    llm_result = OpenAICompatibleExtractor(settings).extract_tax_invoice(
+                        page.extracted_text, prompt
+                    )
+                    document.data = llm_result.data
+                    document.extraction_status = "completed"
+                    document.warnings = [
+                        warning for warning in document.warnings if warning != "prompt_received"
+                    ]
+                except LLMExtractionError:
+                    document.warnings.append("llm_extraction_failed_using_rules")
+                    logger.exception("Optional LLM extraction failed; retaining rule-based result")
+            structured_documents.append(document)
+        structured_data = (
+            structured_documents[0]
+            if len(structured_documents) == 1
+            else StructuredDocument(
+                document_type=document_type,
+                extraction_status="partial",
+                warnings=["multiple_documents_use_documents_array"],
+            )
+        )
+    else:
+        structured_data = StructuredDocument(document_type=document_type)
     result = DocumentResult(
         job_id=str(uuid.uuid4()),
         document_type=document_type,
@@ -145,6 +157,7 @@ def _process_document(
         processing_time=time.perf_counter() - started,
         model_information=provider.model_information(),
         structured_data=structured_data,
+        structured_documents=structured_documents,
         warnings=warnings,
     )
     result.response_schema = response_schema
@@ -169,6 +182,8 @@ def _as_tax_invoice_response(result: DocumentResult) -> TaxInvoiceResponse:
         processing_time=result.processing_time,
         model_information=result.model_information,
         structured_data=result.structured_data,
+        documents=result.structured_documents,
+        document_count=len(result.structured_documents),
         warnings=result.warnings,
         errors=result.errors,
     )

@@ -73,32 +73,54 @@ def _value_after_label(blocks: list[tuple[str, float, float | None]], label: str
     return None
 
 
-def _items(blocks: list[tuple[str, float, float | None]]) -> list[TaxInvoiceItem]:
-    header_y = next((y for text, y, _ in blocks if text == "รายการ"), None)
-    total_y = next((y for text, y, _ in blocks if "มูลค่ารวมก่อน" in text), None)
-    if header_y is None:
-        return []
-    end_y = total_y if total_y is not None else float("inf")
-    candidates = [(text, y) for text, y, _ in blocks if header_y < y < end_y]
-    descriptions = [text for text, _ in candidates if not re.fullmatch(r"\d+(?:\.\d+)?", text)]
-    descriptions = [
-        text for text in descriptions if text not in {"จำนวน", "หน่วยละ", "จำนวนเงิน"}
-    ]
-    numeric = [_number(text) for text, _ in candidates if _number(text) is not None]
-    if not descriptions or len(numeric) < 3:
-        return []
-    integer_values = [value for value in numeric if value is not None and value.is_integer()]
-    decimal_values = [value for value in numeric if value is not None and not value.is_integer()]
-    if not integer_values or len(decimal_values) < 2:
-        return []
-    return [
-        TaxInvoiceItem(
-            description=descriptions[0],
-            quantity=integer_values[0],
-            unit_price=decimal_values[0],
-            amount=decimal_values[-1],
+def _items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
+    items: list[TaxInvoiceItem] = []
+    for page in pages:
+        blocks = [
+            (
+                block.text.strip(),
+                min(point.y for point in block.bounding_box.points),
+                min(point.x for point in block.bounding_box.points),
+            )
+            for block in page.text_blocks
+        ]
+        header = next(
+            ((text, y) for text, y, _ in blocks if text in {"รายการ", "คำอธิบาย", "Description"}),
+            None,
         )
-    ]
+        if header is None:
+            continue
+        end_y = min(
+            (y for text, y, _ in blocks if any(label in text for label in ("มูลค่ารวมก่อน", "สรุป", "ยอดรวม"))),
+            default=float("inf"),
+        )
+        candidates = [(text, y, x) for text, y, x in blocks if header[1] < y < end_y]
+        for description, description_y, description_x in candidates:
+            if _number(description) is not None or description in {
+                "จำนวน", "หน่วยละ", "จำนวนเงิน", "ราคา", "ส่วนลด", "VAT", "WHT"
+            } or re.fullmatch(r"\d+(?:\.\d+)?%", description):
+                continue
+            row_numbers = [
+                (
+                    value,
+                    x,
+                )
+                for text, y, x in candidates
+                if abs(y - description_y) <= 30 and x >= description_x
+                and (value := _number(text)) is not None
+            ]
+            row_numbers.sort(key=lambda item: item[1])
+            if len(row_numbers) < 3:
+                continue
+            items.append(
+                TaxInvoiceItem(
+                    description=description,
+                    quantity=row_numbers[0][0],
+                    unit_price=row_numbers[1][0],
+                    amount=row_numbers[-1][0],
+                )
+            )
+    return items
 
 
 def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> StructuredDocument:
@@ -133,7 +155,7 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
             tax_ids[1] if len(tax_ids) > 1 else None,
             phones[1] if len(phones) > 1 else None,
         ),
-        items=_items(blocks),
+        items=_items(pages),
         subtotal=subtotal,
         vat_rate=vat_rate,
         vat_amount=vat_amount,

@@ -7,7 +7,7 @@ from app.schemas import BoundingBox, PageResult, Point, TextBlock
 def _page(texts: list[str]) -> PageResult:
     blocks = []
     for index, text in enumerate(texts):
-        y = float(index * 40)
+        y = float(index * 10)
         box = BoundingBox(
             points=[
                 Point(x=0, y=y),

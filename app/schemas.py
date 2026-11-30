@@ -108,6 +108,7 @@ class DocumentResult(BaseModel):
     processing_time: float = Field(description="Total processing time in seconds", ge=0)
     model_information: ModelInformation
     structured_data: StructuredDocument
+    structured_documents: list[StructuredDocument] = Field(default_factory=list, exclude=True)
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 
@@ -128,6 +129,8 @@ class TaxInvoiceResponse(BaseModel):
     processing_time: float = Field(ge=0)
     model_information: ModelInformation
     structured_data: StructuredDocument
+    documents: list[StructuredDocument] = Field(default_factory=list)
+    document_count: int = 0
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 

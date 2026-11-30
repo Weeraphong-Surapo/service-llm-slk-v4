@@ -104,6 +104,8 @@ def test_tax_invoice_response_schema_selector():
         assert payload["extracted_text"] == "Page 1\nใบกำกับภาษี"
         assert payload["structured_data"]["data"] is not None
         assert payload["structured_data"]["extraction_status"] == "partial"
+        assert payload["document_count"] == 1
+        assert len(payload["documents"]) == 1
 
 
 def test_unknown_response_schema_is_rejected():
