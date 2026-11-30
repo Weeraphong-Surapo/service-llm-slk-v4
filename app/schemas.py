@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -36,6 +36,40 @@ class TextBlock(BaseModel):
     bounding_box: BoundingBox
 
 
+class PartyData(BaseModel):
+    name: str | None = None
+    tax_id: str | None = None
+    address: str | None = None
+    phone: str | None = None
+
+
+class TaxInvoiceItem(BaseModel):
+    description: str | None = None
+    quantity: float | None = None
+    unit_price: float | None = None
+    amount: float | None = None
+
+
+class TaxInvoiceData(BaseModel):
+    invoice_number: str | None = None
+    invoice_date: str | None = None
+    seller: PartyData = PartyData()
+    buyer: PartyData = PartyData()
+    items: list[TaxInvoiceItem] = Field(default_factory=list)
+    subtotal: float | None = None
+    vat_rate: float | None = None
+    vat_amount: float | None = None
+    grand_total: float | None = None
+
+
+class StructuredDocument(BaseModel):
+    schema_version: str = "1.0"
+    extraction_status: Literal["not_available", "partial", "completed"] = "not_available"
+    document_type: DocumentType
+    data: TaxInvoiceData | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
 class PageResult(BaseModel):
     page_number: int = Field(ge=1)
     extracted_text: str
@@ -66,6 +100,7 @@ class DocumentResult(BaseModel):
     pages: list[PageResult]
     processing_time: float = Field(description="Total processing time in seconds", ge=0)
     model_information: ModelInformation
+    structured_data: StructuredDocument
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 

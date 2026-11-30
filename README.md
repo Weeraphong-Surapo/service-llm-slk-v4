@@ -30,7 +30,7 @@ curl -F 'file=@thai-invoice.pdf' \
   http://localhost:8000/api/v1/ocr
 ```
 
-JSON is the default and includes `response_type: "json"`. For plain text output:
+JSON is the default and includes `response_type: "json"` and a typed `structured_data` envelope. In Phase 1, `structured_data.extraction_status` is `not_available` and `data` is `null`; raw OCR remains in `pages`. This prevents unverified OCR text from being presented as accounting data. For plain text output:
 
 ```bash
 curl -X POST \

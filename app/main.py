@@ -23,6 +23,7 @@ from app.schemas import (
     HealthResponse,
     ModelInformation,
     ResponseType,
+    StructuredDocument,
 )
 
 logger = logging.getLogger(__name__)
@@ -119,6 +120,7 @@ def _process_document(
         pages=pages,
         processing_time=time.perf_counter() - started,
         model_information=provider.model_information(),
+        structured_data=StructuredDocument(document_type=document_type),
         warnings=warnings,
     )
 

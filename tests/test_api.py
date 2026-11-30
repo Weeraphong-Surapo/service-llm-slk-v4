@@ -62,6 +62,10 @@ def test_real_multipart_api_path_with_fake_inference_boundary():
         assert payload["status"] == "completed"
         assert payload["document_type"] == "tax_invoice"
         assert payload["response_type"] == "json"
+        assert payload["structured_data"]["schema_version"] == "1.0"
+        assert payload["structured_data"]["document_type"] == "tax_invoice"
+        assert payload["structured_data"]["extraction_status"] == "not_available"
+        assert payload["structured_data"]["data"] is None
         assert payload["page_count"] == 1
         assert payload["pages"][0]["extracted_text"] == "ใบกำกับภาษี"
         assert len(payload["pages"][0]["bounding_boxes"][0]["points"]) == 4
