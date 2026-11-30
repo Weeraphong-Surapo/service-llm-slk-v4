@@ -6,9 +6,6 @@ services:
       dockerfile: Dockerfile.cpu
     image: ocr-engine-service:phase1-cpu
     restart: unless-stopped
-    env_file:
-      - path: .env.cpu
-        required: false
     environment:
       OCR_DEVICE: cpu
       OCR_INFERENCE_CONCURRENCY: ${OCR_INFERENCE_CONCURRENCY:-1}
