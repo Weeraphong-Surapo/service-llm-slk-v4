@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import os
+import tempfile
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
+
+from app.config import settings
+from app.document import DocumentValidationError, detect_document_kind, iter_document_pages
+from app.engine import ModelUnavailableError, PaddleOCRProvider, gpu_diagnostics
+from app.schemas import (
+    DocumentResult,
+    DocumentType,
+    GPUHealthResponse,
+    HealthResponse,
+    ModelInformation,
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    provider = PaddleOCRProvider(settings)
+    if settings.load_model:
+        await run_in_threadpool(provider.initialize)
+    else:
+        provider.error = "Model loading disabled by OCR_LOAD_MODEL"
+    app.state.ocr_provider = provider
+    yield
+
+
+app = FastAPI(
+    title="OCR Engine Service",
+    version="0.1.0",
+    description="Phase 1 internal OCR API. Async jobs/Redis arrive in Phase 3.",
+    lifespan=lifespan,
+)
+
+
+@app.get("/api/v1/health", response_model=HealthResponse)
+def health() -> HealthResponse:
+    provider: PaddleOCRProvider = app.state.ocr_provider
+    return HealthResponse(
+        status="ready" if provider.ready else "degraded",
+        model_ready=provider.ready,
+        device=settings.device,
+        model_error=provider.error,
+    )
+
+
+@app.get("/api/v1/health/gpu", response_model=GPUHealthResponse)
+def health_gpu() -> GPUHealthResponse:
+    return GPUHealthResponse.model_validate(gpu_diagnostics(settings.device))
+
+
+@app.get("/api/v1/models", response_model=list[ModelInformation])
+def models() -> list[ModelInformation]:
+    provider: PaddleOCRProvider = app.state.ocr_provider
+    return [provider.model_information()]
+
+
+async def _save_upload(upload: UploadFile) -> Path:
+    suffix = Path(upload.filename or "upload").suffix.lower()
+    file_descriptor, temporary_name = tempfile.mkstemp(prefix="ocr-", suffix=suffix)
+    total = 0
+    try:
+        with os.fdopen(file_descriptor, "wb") as target:
+            while chunk := await upload.read(1024 * 1024):
+                total += len(chunk)
+                if total > settings.max_upload_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail=f"Upload exceeds {settings.max_upload_bytes} bytes",
+                    )
+                target.write(chunk)
+        if total == 0:
+            raise HTTPException(status_code=422, detail="Uploaded file is empty")
+        return Path(temporary_name)
+    except Exception:
+        Path(temporary_name).unlink(missing_ok=True)
+        raise
+    finally:
+        await upload.close()
+
+
+def _process_document(
+    provider: PaddleOCRProvider,
+    path: Path,
+    kind: str,
+    document_type: DocumentType,
+) -> DocumentResult:
+    started = time.perf_counter()
+    pages = []
+    try:
+        for page_number, image in iter_document_pages(path, kind, settings):
+            try:
+                pages.append(provider.recognize(image, page_number))
+            finally:
+                image.close()
+    finally:
+        path.unlink(missing_ok=True)
+    warnings = sorted({warning for page in pages for warning in page.warnings})
+    return DocumentResult(
+        job_id=str(uuid.uuid4()),
+        document_type=document_type,
+        page_count=len(pages),
+        pages=pages,
+        processing_time=time.perf_counter() - started,
+        model_information=provider.model_information(),
+        warnings=warnings,
+    )
+
+
+@app.post("/api/v1/ocr", response_model=DocumentResult)
+async def ocr(
+    file: Annotated[UploadFile, File(description="PDF, JPEG, or PNG")],
+    document_type: Annotated[DocumentType, Form()] = DocumentType.general,
+) -> DocumentResult:
+    provider: PaddleOCRProvider = app.state.ocr_provider
+    if not provider.ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=provider.error or "OCR model is unavailable",
+        )
+    path = await _save_upload(file)
+    try:
+        kind = detect_document_kind(path, file.filename, file.content_type)
+        return await run_in_threadpool(_process_document, provider, path, kind, document_type)
+    except DocumentValidationError as exc:
+        path.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ModelUnavailableError as exc:
+        path.unlink(missing_ok=True)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except HTTPException:
+        path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"OCR processing failed: {type(exc).__name__}") from exc

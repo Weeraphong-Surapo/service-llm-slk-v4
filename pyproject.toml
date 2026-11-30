@@ -1,0 +1,32 @@
+[project]
+name = "ocr-engine-service"
+version = "0.1.0"
+description = "Phase 1 GPU OCR engine for Thai and English business documents"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "fastapi==0.165.0",
+  "uvicorn[standard]==0.55.0",
+  "pydantic==2.14.4",
+  "python-multipart==0.0.34",
+  "Pillow==13.0.0",
+  "PyMuPDF==2.2",
+  "numpy==1.26.4",
+]
+
+[project.optional-dependencies]
+ocr = ["paddleocr==3.7.0"]
+dev = [
+  "httpx==0.29.0",
+  "pytest==9.2.0",
+  "pytest-asyncio==1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100

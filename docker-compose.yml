@@ -1,0 +1,35 @@
+services:
+  ocr-api:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ocr-engine-service:phase1
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      OCR_DEVICE: ${OCR_DEVICE:-gpu:0}
+      OCR_INFERENCE_CONCURRENCY: ${OCR_INFERENCE_CONCURRENCY:-1}
+      OCR_RENDER_DPI: ${OCR_RENDER_DPI:-200}
+      OCR_MAX_PAGES: ${OCR_MAX_PAGES:-20}
+    ports:
+      - "${OCR_PORT:-8000}:8000"
+    gpus: all
+    shm_size: "2gb"
+    volumes:
+      - paddle-model-cache:/home/ocr/.paddlex
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/v1/health | grep -q '\"model_ready\":true'"]
+      interval: 30s
+      timeout: 10s
+      start_period: 180s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 12g
+
+volumes:
+  paddle-model-cache:

@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import io
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.main import app
+from app.schemas import BoundingBox, ModelInformation, PageResult, Point, TextBlock
+
+
+def _png() -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (80, 40), "white").save(output, format="PNG")
+    return output.getvalue()
+
+
+class FakeProvider:
+    ready = True
+    error = None
+
+    def model_information(self) -> ModelInformation:
+        return ModelInformation(
+            detection_model="PP-OCRv5_mobile_det",
+            recognition_model="th_PP-OCRv5_mobile_rec",
+            device="test",
+        )
+
+    def recognize(self, image, page_number: int) -> PageResult:
+        box = BoundingBox(
+            points=[Point(x=0, y=0), Point(x=10, y=0), Point(x=10, y=5), Point(x=0, y=5)]
+        )
+        block = TextBlock(text="ใบกำกับภาษี", confidence=0.99, bounding_box=box)
+        return PageResult(
+            page_number=page_number,
+            extracted_text=block.text,
+            text_blocks=[block],
+            bounding_boxes=[box],
+            confidence=0.99,
+        )
+
+
+def test_health_reports_model_unavailable_without_fabricating_success():
+    with TestClient(app) as client:
+        response = client.get("/api/v1/health")
+        assert response.status_code == 200
+        assert response.json()["model_ready"] is False
+        ocr = client.post("/api/v1/ocr", files={"file": ("x.png", _png(), "image/png")})
+        assert ocr.status_code == 503
+
+
+def test_real_multipart_api_path_with_fake_inference_boundary():
+    with TestClient(app) as client:
+        app.state.ocr_provider = FakeProvider()
+        response = client.post(
+            "/api/v1/ocr",
+            data={"document_type": "tax_invoice"},
+            files={"file": ("thai.png", _png(), "image/png")},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["status"] == "completed"
+        assert payload["document_type"] == "tax_invoice"
+        assert payload["page_count"] == 1
+        assert payload["pages"][0]["extracted_text"] == "ใบกำกับภาษี"
+        assert len(payload["pages"][0]["bounding_boxes"][0]["points"]) == 4
+        assert payload["pages"][0]["tables"] == []
+        assert payload["pages"][0]["layout"] == []
+
+
+def test_invalid_signature_is_rejected():
+    with TestClient(app) as client:
+        app.state.ocr_provider = FakeProvider()
+        response = client.post(
+            "/api/v1/ocr",
+            files={"file": ("fake.pdf", b"not a pdf", "application/pdf")},
+        )
+        assert response.status_code == 422
+        assert "signature" in response.json()["detail"]
