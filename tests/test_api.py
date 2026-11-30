@@ -54,7 +54,7 @@ def test_real_multipart_api_path_with_fake_inference_boundary():
         app.state.ocr_provider = FakeProvider()
         response = client.post(
             "/api/v1/ocr",
-            data={"document_type": "tax_invoice"},
+            data={"document_type": "tax_invoice", "prompt": "extract totals"},
             files={"file": ("thai.png", _png(), "image/png")},
         )
         assert response.status_code == 200, response.text
@@ -62,6 +62,7 @@ def test_real_multipart_api_path_with_fake_inference_boundary():
         assert payload["status"] == "completed"
         assert payload["document_type"] == "tax_invoice"
         assert payload["response_type"] == "json"
+        assert payload["prompt"] == "extract totals"
         assert payload["schema"] == "raw_ocr"
         assert payload["structured_data"]["schema_version"] == "1.0"
         assert payload["structured_data"]["document_type"] == "tax_invoice"

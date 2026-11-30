@@ -104,6 +104,7 @@ def _process_document(
     document_type: DocumentType,
     response_type: ResponseType,
     response_schema: ResponseSchema,
+    prompt: str | None,
 ) -> DocumentResult:
     started = time.perf_counter()
     pages = []
@@ -117,13 +118,14 @@ def _process_document(
         path.unlink(missing_ok=True)
     warnings = sorted({warning for page in pages for warning in page.warnings})
     structured_data = (
-        extract_tax_invoice(pages)
+        extract_tax_invoice(pages, prompt)
         if response_schema == ResponseSchema.tax_invoice_v1
         else StructuredDocument(document_type=document_type)
     )
     result = DocumentResult(
         job_id=str(uuid.uuid4()),
         document_type=document_type,
+        prompt=prompt,
         response_type=response_type,
         page_count=len(pages),
         pages=pages,
@@ -146,6 +148,7 @@ def _as_tax_invoice_response(result: DocumentResult) -> TaxInvoiceResponse:
     response = TaxInvoiceResponse(
         job_id=result.job_id,
         document_type=result.document_type,
+        prompt=result.prompt,
         response_type=result.response_type,
         status=result.status,
         page_count=result.page_count,
@@ -171,6 +174,7 @@ async def ocr(
     response_schema: Annotated[
         ResponseSchema, Query(alias="schema", description="Response schema")
     ] = ResponseSchema.raw_ocr,
+    prompt: Annotated[str | None, Form(description="Optional extraction instruction")] = None,
 ) -> DocumentResult | TaxInvoiceResponse | PlainTextResponse:
     provider: PaddleOCRProvider = app.state.ocr_provider
     if not provider.ready:
@@ -189,6 +193,7 @@ async def ocr(
             document_type,
             response_type,
             response_schema,
+            prompt,
         )
         if response_type == ResponseType.text:
             return PlainTextResponse(

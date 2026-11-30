@@ -67,3 +67,10 @@ def test_extracts_tax_invoice_columns_without_inventing_values():
     assert data.vat_rate == 7.0
     assert data.vat_amount == 65.42
     assert data.grand_total == 1000.0
+
+
+def test_extracts_total_when_value_is_before_label_in_ocr_order():
+    page = _page(["ยอดรวม", "1,000"])
+    result = extract_tax_invoice([page])
+    assert result.data is not None
+    assert result.data.grand_total == 1000.0

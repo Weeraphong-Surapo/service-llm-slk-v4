@@ -99,6 +99,7 @@ class ModelInformation(BaseModel):
 class DocumentResult(BaseModel):
     job_id: str
     document_type: DocumentType
+    prompt: str | None = None
     response_type: ResponseType = ResponseType.json
     response_schema: ResponseSchema = Field(default=ResponseSchema.raw_ocr, alias="schema")
     status: str = "completed"
@@ -116,6 +117,7 @@ class DocumentResult(BaseModel):
 class TaxInvoiceResponse(BaseModel):
     job_id: str
     document_type: DocumentType = DocumentType.tax_invoice
+    prompt: str | None = None
     response_type: ResponseType = ResponseType.json
     response_schema: ResponseSchema = Field(
         default=ResponseSchema.tax_invoice_v1, alias="schema"

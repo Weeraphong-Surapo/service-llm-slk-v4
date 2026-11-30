@@ -19,7 +19,7 @@ Intentionally deferred: Redis/async job endpoints, retries/DLQ/cancellation, PP-
 - `GET /api/v1/health`
 - `GET /api/v1/health/gpu`
 - `GET /api/v1/models`
-- `POST /api/v1/ocr` (`multipart/form-data`: `file`, optional `document_type`; query `response_type=json|text`, `schema=raw_ocr|tax_invoice_v1`)
+- `POST /api/v1/ocr` (`multipart/form-data`: `file`, optional `document_type` and `prompt`; query `response_type=json|text`, `schema=raw_ocr|tax_invoice_v1`)
 - Swagger: `GET /docs`
 
 Example:
@@ -31,6 +31,8 @@ curl -F 'file=@thai-invoice.pdf' \
 ```
 
 JSON is the default and includes `response_type: "json"`, a selected `schema`, and a typed `structured_data` envelope. Supported schemas are `raw_ocr` and `tax_invoice_v1`. `raw_ocr` returns page blocks and bounding boxes; `tax_invoice_v1` returns a simplified response with combined `extracted_text` and no bounding boxes. In Phase 1, `structured_data.extraction_status` is `not_available` and `data` is `null`; this prevents unverified OCR text from being presented as accounting data. For plain text output:
+
+The optional multipart `prompt` is accepted and returned in the response. The current deterministic extractor uses the selected schema and does not execute arbitrary LLM instructions; prompt-driven extraction requires a configured extraction model/provider.
 
 ```bash
 curl -X POST \

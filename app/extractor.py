@@ -55,8 +55,17 @@ def _value_after_label(blocks: list[tuple[str, float, float | None]], label: str
     for index, (text, y, _) in enumerate(blocks):
         if label not in text:
             continue
-        for candidate, candidate_y, _ in blocks[index + 1 :]:
-            if candidate_y - y > 70:
+        nearby = sorted(
+            blocks[:index] + blocks[index + 1 :],
+            key=lambda item: (
+                abs(item[1] - y),
+                0
+                if ((label == "ยอดรวม" and item[1] <= y) or (label != "ยอดรวม" and item[1] >= y))
+                else 1,
+            ),
+        )
+        for candidate, candidate_y, _ in nearby:
+            if abs(candidate_y - y) > 55:
                 break
             value = _first_match(rf"^({_NUMBER})$", candidate)
             if value is not None:
@@ -78,17 +87,21 @@ def _items(blocks: list[tuple[str, float, float | None]]) -> list[TaxInvoiceItem
     numeric = [_number(text) for text, _ in candidates if _number(text) is not None]
     if not descriptions or len(numeric) < 3:
         return []
+    integer_values = [value for value in numeric if value is not None and value.is_integer()]
+    decimal_values = [value for value in numeric if value is not None and not value.is_integer()]
+    if not integer_values or len(decimal_values) < 2:
+        return []
     return [
         TaxInvoiceItem(
             description=descriptions[0],
-            quantity=numeric[0],
-            unit_price=numeric[-2],
-            amount=numeric[-1],
+            quantity=integer_values[0],
+            unit_price=decimal_values[0],
+            amount=decimal_values[-1],
         )
     ]
 
 
-def extract_tax_invoice(pages: list[PageResult]) -> StructuredDocument:
+def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> StructuredDocument:
     blocks = _blocks(pages)
     lines = [text for text, _, _ in blocks]
     joined = "\n".join(lines)
@@ -99,6 +112,16 @@ def extract_tax_invoice(pages: list[PageResult]) -> StructuredDocument:
     subtotal = _value_after_label(blocks, "มูลค่ารวมก่อน")
     vat_amount = _value_after_label(blocks, "ภาษีมูลค่าเพิ่ม")
     grand_total = _value_after_label(blocks, "ยอดรวม")
+    if subtotal is not None and vat_amount is not None:
+        expected_total = subtotal + vat_amount
+        if grand_total is None or abs(grand_total - expected_total) > 0.02:
+            matching_totals = [
+                value
+                for text, _, _ in blocks
+                if (value := _number(text)) is not None
+                and abs(value - expected_total) <= 0.02
+            ]
+            grand_total = matching_totals[0] if matching_totals else None
     vat_rate = 7.0 if subtotal is not None and vat_amount is not None and abs(vat_amount - subtotal * 0.07) < 0.02 else None
     data = TaxInvoiceData(
         invoice_number=invoice_number,
@@ -130,5 +153,5 @@ def extract_tax_invoice(pages: list[PageResult]) -> StructuredDocument:
         extraction_status="partial" if missing else "completed",
         document_type=DocumentType.tax_invoice,
         data=data,
-        warnings=missing,
+        warnings=missing + (["prompt_received"] if prompt else []),
     )
