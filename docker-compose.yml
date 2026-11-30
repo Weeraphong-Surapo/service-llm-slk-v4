@@ -15,7 +15,7 @@ services:
       OCR_RENDER_DPI: ${OCR_RENDER_DPI:-200}
       OCR_MAX_PAGES: ${OCR_MAX_PAGES:-20}
     ports:
-      - "${OCR_PORT:-8000}:8000"
+      - "${OCR_PORT:-8002}:8000"
     gpus: all
     shm_size: "2gb"
     volumes:

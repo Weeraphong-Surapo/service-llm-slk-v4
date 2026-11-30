@@ -38,11 +38,11 @@ Prerequisites: Ubuntu x86_64, RTX 5060 Ti, NVIDIA driver >= 575.51.03, Docker, N
 cp .env.example .env
 docker compose build
 docker compose up -d
-curl http://localhost:8000/api/v1/health
-curl http://localhost:8000/api/v1/health/gpu
+curl http://localhost:8002/api/v1/health
+curl http://localhost:8002/api/v1/health/gpu
 ```
 
-First startup downloads official models into the persistent `paddle-model-cache` volume and can take several minutes. Keep Uvicorn at one worker to avoid loading duplicate models.
+The GPU Compose default host port is `8002` and maps to container port `8000`. In Coolify, configure the domain to the `ocr-api` service/container port `8000`; if Coolify requires the published host port, use `8002`. First startup downloads official models into the persistent `paddle-model-cache` volume and can take several minutes. Keep Uvicorn at one worker to avoid loading duplicate models.
 
 Run the target checks in `scripts/verify_gpu.sh`, then test a real Thai image and PDF. See `docs/phase-1-architecture.md` for compatibility rationale and acceptance gates.
 
