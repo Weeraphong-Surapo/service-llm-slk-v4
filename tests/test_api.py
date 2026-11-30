@@ -96,7 +96,11 @@ def test_tax_invoice_response_schema_selector():
             files={"file": ("thai.png", _png(), "image/png")},
         )
         assert response.status_code == 200, response.text
-        assert response.json()["schema"] == "tax_invoice_v1"
+        payload = response.json()
+        assert payload["schema"] == "tax_invoice_v1"
+        assert "text_blocks" not in payload
+        assert "bounding_boxes" not in payload
+        assert payload["extracted_text"] == "Page 1\nใบกำกับภาษี"
 
 
 def test_unknown_response_schema_is_rejected():

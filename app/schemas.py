@@ -113,6 +113,25 @@ class DocumentResult(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class TaxInvoiceResponse(BaseModel):
+    job_id: str
+    document_type: DocumentType = DocumentType.tax_invoice
+    response_type: ResponseType = ResponseType.json
+    response_schema: ResponseSchema = Field(
+        default=ResponseSchema.tax_invoice_v1, alias="schema"
+    )
+    status: str = "completed"
+    page_count: int
+    extracted_text: str
+    processing_time: float = Field(ge=0)
+    model_information: ModelInformation
+    structured_data: StructuredDocument
+    warnings: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+    model_config = {"populate_by_name": True}
+
+
 class HealthResponse(BaseModel):
     status: str
     model_ready: bool

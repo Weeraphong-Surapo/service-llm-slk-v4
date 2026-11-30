@@ -25,6 +25,7 @@ from app.schemas import (
     ResponseType,
     ResponseSchema,
     StructuredDocument,
+    TaxInvoiceResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -135,7 +136,28 @@ def _as_text(result: DocumentResult) -> str:
     )
 
 
-@app.post("/api/v1/ocr", response_model=DocumentResult)
+def _as_tax_invoice_response(result: DocumentResult) -> TaxInvoiceResponse:
+    response = TaxInvoiceResponse(
+        job_id=result.job_id,
+        document_type=result.document_type,
+        response_type=result.response_type,
+        status=result.status,
+        page_count=result.page_count,
+        extracted_text=_as_text(result),
+        processing_time=result.processing_time,
+        model_information=result.model_information,
+        structured_data=result.structured_data,
+        warnings=result.warnings,
+        errors=result.errors,
+    )
+    response.response_schema = result.response_schema
+    return response
+
+
+@app.post(
+    "/api/v1/ocr",
+    response_model=DocumentResult | TaxInvoiceResponse,
+)
 async def ocr(
     file: Annotated[UploadFile, File(description="PDF, JPEG, or PNG")],
     document_type: Annotated[DocumentType, Form()] = DocumentType.general,
@@ -143,7 +165,7 @@ async def ocr(
     response_schema: Annotated[
         ResponseSchema, Query(alias="schema", description="Response schema")
     ] = ResponseSchema.raw_ocr,
-) -> DocumentResult | PlainTextResponse:
+) -> DocumentResult | TaxInvoiceResponse | PlainTextResponse:
     provider: PaddleOCRProvider = app.state.ocr_provider
     if not provider.ready:
         raise HTTPException(
@@ -168,6 +190,8 @@ async def ocr(
                 media_type="text/plain",
                 headers={"X-Response-Type": ResponseType.text.value},
             )
+        if response_schema == ResponseSchema.tax_invoice_v1:
+            return _as_tax_invoice_response(result)
         return result
     except DocumentValidationError as exc:
         path.unlink(missing_ok=True)
