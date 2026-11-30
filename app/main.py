@@ -16,6 +16,7 @@ from fastapi.responses import PlainTextResponse
 from app.config import settings
 from app.document import DocumentValidationError, detect_document_kind, iter_document_pages
 from app.engine import ModelUnavailableError, PaddleOCRProvider, gpu_diagnostics
+from app.extractor import extract_tax_invoice
 from app.schemas import (
     DocumentResult,
     DocumentType,
@@ -115,6 +116,11 @@ def _process_document(
     finally:
         path.unlink(missing_ok=True)
     warnings = sorted({warning for page in pages for warning in page.warnings})
+    structured_data = (
+        extract_tax_invoice(pages)
+        if response_schema == ResponseSchema.tax_invoice_v1
+        else StructuredDocument(document_type=document_type)
+    )
     result = DocumentResult(
         job_id=str(uuid.uuid4()),
         document_type=document_type,
@@ -123,7 +129,7 @@ def _process_document(
         pages=pages,
         processing_time=time.perf_counter() - started,
         model_information=provider.model_information(),
-        structured_data=StructuredDocument(document_type=document_type),
+        structured_data=structured_data,
         warnings=warnings,
     )
     result.response_schema = response_schema

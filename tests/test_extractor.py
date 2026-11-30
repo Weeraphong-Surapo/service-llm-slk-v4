@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+from app.extractor import extract_tax_invoice
+from app.schemas import BoundingBox, PageResult, Point, TextBlock
+
+
+def _page(texts: list[str]) -> PageResult:
+    blocks = []
+    for index, text in enumerate(texts):
+        y = float(index * 40)
+        box = BoundingBox(
+            points=[
+                Point(x=0, y=y),
+                Point(x=10, y=y),
+                Point(x=10, y=y + 10),
+                Point(x=0, y=y + 10),
+            ]
+        )
+        blocks.append(TextBlock(text=text, confidence=0.99, bounding_box=box))
+    return PageResult(
+        page_number=1,
+        extracted_text="\n".join(texts),
+        text_blocks=blocks,
+        bounding_boxes=[block.bounding_box for block in blocks],
+        confidence=0.99,
+    )
+
+
+def test_extracts_tax_invoice_columns_without_inventing_values():
+    page = _page(
+        [
+            "วันที่ 16/11/2563..",
+            "เล่มที่.003.เลงทีRC928",
+            "ซื่อผู้ายบริษัทไอแท็กซ์ อินคอเปอร์เรซัน จำกัด",
+            "ที่อยู่1872 ถนนเหรียญทองแขวงทรัพย์ เบตสิน กรุงเทพมหานคร 10118",
+            "เลบประจำตัวผู้เสียกาษี 0123456587698",
+            "โทรศัพท์ 0899999999",
+            "ซื่อผู้ซื้อนายกรนพ ศรีสวัสดิ",
+            "ที่อยู่ 123 ถนนบางเสน แขวงบางเสน เขตบ่อน้ำ กรุงเทพมหานคร 10230",
+            "เลขประจำตัวผู้เสียภาษี1092300098712",
+            "โทรศัพท์ 0812322222",
+            "รายการ",
+            "1",
+            "ซ็อคโกแลตเหรียญทอง",
+            "1",
+            "934.58",
+            "934.58",
+            "มูลค่ารวมก่อนเสียภาษี",
+            "934.58",
+            "ภาษีมูลค่าเพิ่ม (VAT)",
+            "65.42",
+            "ยอดรวม",
+            "1,000",
+        ]
+    )
+
+    result = extract_tax_invoice([page])
+    data = result.data
+    assert data is not None
+    assert result.extraction_status == "completed"
+    assert data.invoice_number == "RC928"
+    assert data.invoice_date == "16/11/2563"
+    assert data.seller.tax_id == "0123456587698"
+    assert data.buyer.tax_id == "1092300098712"
+    assert data.items[0].description == "ซ็อคโกแลตเหรียญทอง"
+    assert data.subtotal == 934.58
+    assert data.vat_rate == 7.0
+    assert data.vat_amount == 65.42
+    assert data.grand_total == 1000.0

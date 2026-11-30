@@ -101,6 +101,8 @@ def test_tax_invoice_response_schema_selector():
         assert "text_blocks" not in payload
         assert "bounding_boxes" not in payload
         assert payload["extracted_text"] == "Page 1\nใบกำกับภาษี"
+        assert payload["structured_data"]["data"] is not None
+        assert payload["structured_data"]["extraction_status"] == "partial"
 
 
 def test_unknown_response_schema_is_rejected():
