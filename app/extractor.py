@@ -93,7 +93,11 @@ def _items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
             for block in page.text_blocks
         ]
         header = next(
-            ((text, y) for text, y, _ in blocks if text in {"รายการ", "คำอธิบาย", "Description"}),
+            (
+                (text, y)
+                for text, y, _ in blocks
+                if text in {"รายการ", "คำอธิบาย", "Description", "Dpeoiption"}
+            ),
             None,
         )
         if header is None:
@@ -120,11 +124,13 @@ def _items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
             row_numbers.sort(key=lambda item: item[1])
             if len(row_numbers) < 3:
                 continue
+            quantity = row_numbers[0][0] if row_numbers[0][0] <= 100 else None
+            unit_price = row_numbers[1][0] if quantity is not None else row_numbers[0][0]
             items.append(
                 TaxInvoiceItem(
                     description=description,
-                    quantity=row_numbers[0][0],
-                    unit_price=row_numbers[1][0],
+                    quantity=quantity,
+                    unit_price=unit_price,
                     amount=row_numbers[-1][0],
                 )
             )
