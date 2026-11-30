@@ -34,6 +34,19 @@ JSON is the default and includes `response_type: "json"`, a selected `schema`, a
 
 The optional multipart `prompt` is accepted and returned in the response. The current deterministic extractor uses the selected schema and does not execute arbitrary LLM instructions; prompt-driven extraction requires a configured extraction model/provider.
 
+## Optional downstream LLM extraction
+
+LLM extraction is disabled by default. When enabled, the service sends OCR text (not the source image) plus the prompt and `tax_invoice_v1` schema to an OpenAI-compatible endpoint such as Ollama with `qwen2.5:7b`. The LLM result is validated with `TaxInvoiceData`; if the endpoint is unavailable or returns invalid JSON, the API keeps the rule-based result and adds `llm_extraction_failed_using_rules`.
+
+```env
+LLM_ENABLED=true
+LLM_BASE_URL=http://ollama:11434/v1
+LLM_MODEL=qwen2.5:7b
+LLM_TIMEOUT_SECONDS=30
+```
+
+Only requests with both `schema=tax_invoice_v1` and a `prompt` invoke the LLM. `raw_ocr` requests never invoke it. Keep OCR and LLM concurrency at one on a 16 GB GPU until measured; this repository does not automatically deploy Ollama or download a model.
+
 ```bash
 curl -X POST \
   -F 'file=@thai-invoice.pdf' \

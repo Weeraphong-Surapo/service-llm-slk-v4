@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+from app.config import Settings
+from app.llm import OpenAICompatibleExtractor
+
+
+class FakeResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return False
+
+    def read(self):
+        return json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "invoice_number": "RC928",
+                                    "invoice_date": "16/11/2563",
+                                    "seller": {},
+                                    "buyer": {},
+                                    "items": [],
+                                    "subtotal": 934.58,
+                                    "vat_rate": 7,
+                                    "vat_amount": 65.42,
+                                    "grand_total": 1000,
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+        ).encode()
+
+
+def test_openai_compatible_extractor_validates_structured_json(monkeypatch):
+    monkeypatch.setattr(
+        "app.llm.urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(),
+    )
+    result = OpenAICompatibleExtractor(
+        Settings(llm_enabled=True, llm_base_url="http://llm.test/v1", llm_model="qwen2.5:7b")
+    ).extract_tax_invoice("ยอดรวม 1,000", "extract totals")
+    assert result.model == "qwen2.5:7b"
+    assert result.data.grand_total == 1000

@@ -17,6 +17,7 @@ from app.config import settings
 from app.document import DocumentValidationError, detect_document_kind, iter_document_pages
 from app.engine import ModelUnavailableError, PaddleOCRProvider, gpu_diagnostics
 from app.extractor import extract_tax_invoice
+from app.llm import LLMExtractionError, OpenAICompatibleExtractor
 from app.schemas import (
     DocumentResult,
     DocumentType,
@@ -122,6 +123,18 @@ def _process_document(
         if response_schema == ResponseSchema.tax_invoice_v1
         else StructuredDocument(document_type=document_type)
     )
+    if settings.llm_enabled and prompt and response_schema == ResponseSchema.tax_invoice_v1:
+        ocr_text = "\n\n".join(page.extracted_text for page in pages)
+        try:
+            llm_result = OpenAICompatibleExtractor(settings).extract_tax_invoice(ocr_text, prompt)
+            structured_data.data = llm_result.data
+            structured_data.extraction_status = "completed"
+            structured_data.warnings = [
+                warning for warning in structured_data.warnings if warning != "prompt_received"
+            ]
+        except LLMExtractionError:
+            structured_data.warnings.append("llm_extraction_failed_using_rules")
+            logger.exception("Optional LLM extraction failed; retaining rule-based result")
     result = DocumentResult(
         job_id=str(uuid.uuid4()),
         document_type=document_type,

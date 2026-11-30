@@ -25,6 +25,11 @@ class Settings:
     max_upload_bytes: int = int(os.getenv("OCR_MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
     max_image_pixels: int = int(os.getenv("OCR_MAX_IMAGE_PIXELS", "50000000"))
     low_confidence_threshold: float = float(os.getenv("OCR_LOW_CONFIDENCE", "0.60"))
+    llm_enabled: bool = _bool("LLM_ENABLED", False)
+    llm_base_url: str = os.getenv("LLM_BASE_URL", "http://ollama:11434/v1")
+    llm_model: str = os.getenv("LLM_MODEL", "qwen2.5:7b")
+    llm_api_key: str | None = os.getenv("LLM_API_KEY") or None
+    llm_timeout_seconds: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "30"))
 
     def validate(self) -> None:
         if self.inference_concurrency < 1:
@@ -37,6 +42,8 @@ class Settings:
             raise ValueError("upload and image limits must be positive")
         if not 0 <= self.low_confidence_threshold <= 1:
             raise ValueError("OCR_LOW_CONFIDENCE must be between 0 and 1")
+        if self.llm_timeout_seconds <= 0:
+            raise ValueError("LLM_TIMEOUT_SECONDS must be positive")
 
 
 settings = Settings()
