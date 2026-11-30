@@ -40,12 +40,12 @@ LLM extraction is disabled by default. When enabled, the service sends OCR text 
 
 ```env
 LLM_ENABLED=true
-LLM_BASE_URL=http://ollama:11434/v1
+LLM_BASE_URL=http://host.docker.internal:11434/v1
 LLM_MODEL=qwen2.5:7b
 LLM_TIMEOUT_SECONDS=30
 ```
 
-Only requests with both `schema=tax_invoice_v1` and a `prompt` invoke the LLM. `raw_ocr` requests never invoke it. Keep OCR and LLM concurrency at one on a 16 GB GPU until measured; this repository does not automatically deploy Ollama or download a model.
+Only requests with both `schema=tax_invoice_v1` and a `prompt` invoke the LLM. `raw_ocr` requests never invoke it. Keep OCR and LLM concurrency at one on a 16 GB GPU until measured; this repository does not automatically deploy Ollama or download a model. When Ollama runs on the Docker host, use `http://host.docker.internal:11434/v1` and the Compose `extra_hosts` mapping; when Ollama is a separate Compose service, use `http://ollama:11434/v1` instead.
 
 ```bash
 curl -X POST \

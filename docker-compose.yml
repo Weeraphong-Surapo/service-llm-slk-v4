@@ -20,6 +20,8 @@ services:
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-30}
     ports:
       - "${OCR_PORT:-8002}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     gpus: all
     shm_size: "2gb"
     volumes:
