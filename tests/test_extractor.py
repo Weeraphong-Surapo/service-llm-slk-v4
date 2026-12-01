@@ -127,6 +127,7 @@ def test_extracts_unlabeled_buyer_tax_id_and_hyphenated_seller_phone():
     assert data.seller.tax_id == "0743538000330"
     assert data.seller.phone == "034-494234"
     assert data.buyer.tax_id == "0105549135760"
+    assert data.buyer.phone is None
 
 
 def test_sanitize_infers_standard_vat_rate_from_reconciled_amounts():

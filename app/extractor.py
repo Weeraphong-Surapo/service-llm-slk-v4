@@ -165,6 +165,17 @@ def _party(lines: list[str], role: str, tax_id: str | None, phone: str | None) -
     return PartyData(name=name, tax_id=tax_id, address=address, phone=phone)
 
 
+def _buyer_phone(lines: list[str]) -> str | None:
+    buyer_index = next((i for i, line in enumerate(lines) if re.search(r"(?:ชื่อ|ซื่อ)ผู้ซื้อ", line)), None)
+    if buyer_index is None:
+        return None
+    for line in lines[buyer_index : buyer_index + 8]:
+        match = re.search(r"(?<!\d)(0\d(?:[ -]?\d){7,9})(?!\d)", line)
+        if match:
+            return match.group(1)
+    return None
+
+
 def _labeled_tax_ids(lines: list[str]) -> list[str]:
     values: list[str] = []
     for line in lines:
@@ -338,7 +349,7 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
             lines,
             "buyer",
             buyer_tax_id,
-            phones[1] if len(phones) > 1 else None,
+            _buyer_phone(lines),
         ),
         items=_items(pages),
         subtotal=subtotal,
