@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import logging
 import tempfile
 import time
@@ -16,7 +17,7 @@ from fastapi.responses import PlainTextResponse
 from app.config import settings
 from app.document import DocumentValidationError, detect_document_kind, iter_document_pages
 from app.engine import ModelUnavailableError, PaddleOCRProvider, gpu_diagnostics
-from app.extractor import build_field_quality, extract_tax_invoice
+from app.extractor import build_field_quality, extract_tax_invoice, sanitize_financial_data
 from app.llm import (
     LLMExtractionError,
     LLMExtractionValidationError,
@@ -129,8 +130,19 @@ def _process_document(
             document = extract_tax_invoice([page], prompt)
             if settings.llm_enabled and prompt:
                 try:
+                    block_evidence = json.dumps(
+                        [
+                            {
+                                "text": block.text,
+                                "confidence": block.confidence,
+                                "points": [point.model_dump() for point in block.bounding_box.points],
+                            }
+                            for block in page.text_blocks
+                        ],
+                        ensure_ascii=False,
+                    )
                     llm_result = OpenAICompatibleExtractor(settings).extract_tax_invoice(
-                        page.extracted_text, prompt
+                        f"{page.extracted_text}\n\nOCR_BLOCKS_WITH_COORDINATES:\n{block_evidence}", prompt
                     )
                     if document.data is not None:
                         validate_llm_result(llm_result.data, document.data)
@@ -147,6 +159,7 @@ def _process_document(
                         ]
                         document.warnings.extend(f"llm_filled_{field}" for field in sorted(filled))
                     document.data = llm_result.data
+                    sanitize_financial_data(document.data, document.warnings)
                     document.extraction_status = "completed"
                     document.field_quality = build_field_quality(
                         llm_result.data, [page], source="llm_validated", warnings=document.warnings

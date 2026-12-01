@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.extractor import extract_tax_invoice
+from app.extractor import extract_tax_invoice, sanitize_financial_data
 from app.schemas import BoundingBox, PageResult, Point, TextBlock
 
 
@@ -83,3 +83,29 @@ def test_field_quality_marks_missing_values_without_inventing_confidence():
     result = extract_tax_invoice([_page(["ยอดรวม", "1,000"])])
     assert result.field_quality["grand_total"].confidence == 0.2
     assert result.field_quality["grand_total"].validation == "financial_total_conflict"
+
+
+def test_sanitize_clears_unreconciled_financial_values():
+    from app.schemas import TaxInvoiceData
+
+    data = TaxInvoiceData(subtotal=72000, vat_amount=5040, grand_total=77040.09)
+    warnings = []
+
+    sanitize_financial_data(data, warnings)
+
+    assert data.subtotal is None
+    assert data.vat_amount is None
+    assert data.grand_total is None
+    assert "financial_total_conflict" in warnings
+
+
+def test_sanitize_normalizes_fractional_vat_rate():
+    from app.schemas import TaxInvoiceData
+
+    data = TaxInvoiceData(vat_rate=0.07)
+    warnings = []
+
+    sanitize_financial_data(data, warnings)
+
+    assert data.vat_rate == 7
+    assert warnings == []

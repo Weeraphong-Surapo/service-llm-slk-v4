@@ -38,7 +38,9 @@ class OpenAICompatibleExtractor:
         system = (
             "You extract structured data from OCR text. Return JSON only, matching the supplied "
             "JSON schema exactly. Never invent values. Use null for unreadable or missing fields. "
-            "Preserve Thai text and Buddhist-calendar dates as printed."
+            "Preserve Thai text and Buddhist-calendar dates as printed. "
+            "Use OCR block coordinates as evidence; never combine values from unrelated columns. "
+            "If financial totals conflict, return null for the conflicting financial fields."
         )
         user = (
             f"User extraction instruction:\n{prompt}\n\n"

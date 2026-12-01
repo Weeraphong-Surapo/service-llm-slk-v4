@@ -90,6 +90,24 @@ def build_field_quality(
     return quality
 
 
+def sanitize_financial_data(data: TaxInvoiceData, warnings: list[str]) -> None:
+    """Clear financial values when the available evidence cannot reconcile."""
+    if data.vat_rate is not None and 0 < data.vat_rate <= 1:
+        data.vat_rate = round(data.vat_rate * 100, 4)
+    if data.vat_rate is not None and data.vat_rate not in {0, 7}:
+        data.vat_rate = None
+        if "suspicious_vat_rate" not in warnings:
+            warnings.append("suspicious_vat_rate")
+
+    if data.subtotal is not None and data.vat_amount is not None and data.grand_total is not None:
+        if abs(data.subtotal + data.vat_amount - data.grand_total) > 0.01:
+            data.subtotal = None
+            data.vat_amount = None
+            data.grand_total = None
+            if "financial_total_conflict" not in warnings:
+                warnings.append("financial_total_conflict")
+
+
 def _blocks(pages: Iterable[PageResult]) -> list[tuple[str, float, float | None]]:
     output: list[tuple[str, float, float | None]] = []
     for page in pages:
@@ -264,5 +282,6 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
         data=data,
         warnings=missing + (["prompt_received"] if prompt else []),
     )
+    sanitize_financial_data(data, result.warnings)
     result.field_quality = build_field_quality(data, pages, warnings=result.warnings)
     return result
