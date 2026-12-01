@@ -47,7 +47,7 @@ LLM_TIMEOUT_SECONDS=30
 
 Only requests with both `schema=tax_invoice_v1` and a `prompt` invoke the LLM. `raw_ocr` requests never invoke it. Keep OCR and LLM concurrency at one on a 16 GB GPU until measured; this repository does not automatically deploy Ollama or download a model. When Ollama runs on the Docker host, use `http://host.docker.internal:11434/v1` and the Compose `extra_hosts` mapping; when Ollama is a separate Compose service, use `http://ollama:11434/v1` instead.
 
-The GPU Compose deployment builds `ocr-engine-service:phase1` from the checked-out Dockerfile. Keep Docker/BuildKit layer cache enabled in Coolify so the large Paddle GPU layer is reused across code-only deployments.
+The GPU Compose deployment uses the prebuilt local image `ocr-engine-service:phase1`; it does not build during a normal Coolify runtime deploy. Build/tag this image separately when application code changes, and keep Docker/BuildKit layer cache enabled so the large Paddle GPU layer is reused. This avoids downloading the 2.87 GB Paddle wheel on every deploy.
 
 ```bash
 curl -X POST \

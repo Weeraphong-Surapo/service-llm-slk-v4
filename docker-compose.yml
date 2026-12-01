@@ -1,10 +1,10 @@
 services:
   ocr-api:
     platform: linux/amd64
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # Build and tag this image outside the Coolify runtime deploy. This keeps
+    # the 2.87 GB Paddle GPU wheel out of normal redeploys.
     image: ocr-engine-service:phase1
+    pull_policy: never
     restart: unless-stopped
     env_file:
       - path: .env
