@@ -149,6 +149,17 @@ def _labeled_tax_ids(lines: list[str]) -> list[str]:
     return values
 
 
+def _party_tax_ids(lines: list[str], fallback: list[str]) -> tuple[str | None, str | None]:
+    """Prefer the hyphenated seller tax ID seen in Thai invoice headers."""
+    labeled = _labeled_tax_ids(lines) or fallback
+    if not labeled:
+        return None, None
+    seller = next((value for value in labeled if "-" in value), labeled[0])
+    remaining = [value for value in labeled if value != seller]
+    buyer = remaining[0] if remaining else (labeled[1] if len(labeled) > 1 else None)
+    return seller, buyer
+
+
 def _value_after_label(
     blocks: list[tuple[str, float, float | None]], labels: tuple[str, ...]
 ) -> float | None:
@@ -264,22 +275,20 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
             ]
             grand_total = matching_totals[0] if matching_totals else None
     vat_rate = 7.0 if subtotal is not None and vat_amount is not None and abs(vat_amount - subtotal * 0.07) < 0.02 else None
-    labeled_tax_ids = _labeled_tax_ids(lines)
+    seller_tax_id, buyer_tax_id = _party_tax_ids(lines, tax_ids)
     data = TaxInvoiceData(
         invoice_number=invoice_number,
         invoice_date=date,
         seller=_party(
             lines,
             "seller",
-            labeled_tax_ids[0] if labeled_tax_ids else (tax_ids[0] if tax_ids else None),
+            seller_tax_id,
             phones[0] if phones else None,
         ),
         buyer=_party(
             lines,
             "buyer",
-            labeled_tax_ids[1]
-            if len(labeled_tax_ids) > 1
-            else (tax_ids[1] if len(tax_ids) > 1 else None),
+            buyer_tax_id,
             phones[1] if len(phones) > 1 else None,
         ),
         items=_items(pages),
