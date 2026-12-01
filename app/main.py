@@ -23,7 +23,6 @@ from app.llm import (
     OpenAICompatibleExtractor,
     prepare_llm_ocr_context,
     preserve_rule_evidence,
-    validate_llm_result,
 )
 from app.schemas import (
     DocumentResult,
@@ -136,7 +135,6 @@ def _process_document(
                     )
                     if document.data is not None:
                         preserve_rule_evidence(llm_result.data, document.data)
-                        validate_llm_result(llm_result.data, document.data)
                         filled = {
                             field
                             for field in ("invoice_date", "invoice_number", "subtotal", "vat_amount", "grand_total")
