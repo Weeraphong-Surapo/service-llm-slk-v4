@@ -120,9 +120,6 @@ def preserve_party_contact_evidence(candidate: TaxInvoiceData, baseline: TaxInvo
     if candidate.buyer.tax_id is None:
         candidate.buyer.tax_id = baseline.buyer.tax_id
 
-    if baseline.items and len(candidate.items) != len(baseline.items):
-        raise LLMExtractionValidationError("LLM item count conflicts with OCR extraction")
-
     if (
         candidate.subtotal is not None
         and candidate.vat_amount is not None
@@ -134,3 +131,10 @@ def preserve_party_contact_evidence(candidate: TaxInvoiceData, baseline: TaxInvo
         )
     ):
         raise LLMExtractionValidationError("LLM financial totals do not reconcile")
+
+    if candidate.items and candidate.subtotal is not None:
+        amounts = [item.amount for item in candidate.items if item.amount is not None]
+        if any(item.amount is None for item in candidate.items):
+            raise LLMExtractionValidationError("LLM item amount is missing")
+        if not math.isclose(sum(amounts), candidate.subtotal, abs_tol=0.05):
+            raise LLMExtractionValidationError("LLM item total conflicts with subtotal")

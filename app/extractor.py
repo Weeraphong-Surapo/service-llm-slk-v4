@@ -107,6 +107,25 @@ def sanitize_financial_data(data: TaxInvoiceData, warnings: list[str]) -> None:
             if "financial_total_conflict" not in warnings:
                 warnings.append("financial_total_conflict")
 
+    if data.items and data.subtotal is not None:
+        complete_amounts = [item.amount for item in data.items if item.amount is not None]
+        item_math_valid = all(
+            item.quantity is None
+            or item.unit_price is None
+            or item.amount is None
+            or abs(item.quantity * item.unit_price - item.amount) <= 0.05
+            for item in data.items
+        )
+        item_sum_valid = len(complete_amounts) == len(data.items) and abs(
+            sum(complete_amounts) - data.subtotal
+        ) <= 0.05
+        if not item_sum_valid:
+            data.items = []
+            if "item_total_conflict" not in warnings:
+                warnings.append("item_total_conflict")
+        elif not item_math_valid and "item_line_conflict" not in warnings:
+            warnings.append("item_line_conflict")
+
 
 def _blocks(pages: Iterable[PageResult]) -> list[tuple[str, float, float | None]]:
     output: list[tuple[str, float, float | None]] = []
