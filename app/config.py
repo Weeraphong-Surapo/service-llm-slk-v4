@@ -21,6 +21,7 @@ class Settings:
     recognition_model: str = os.getenv("OCR_RECOGNITION_MODEL", "th_PP-OCRv5_mobile_rec")
     inference_concurrency: int = int(os.getenv("OCR_INFERENCE_CONCURRENCY", "1"))
     render_dpi: int = int(os.getenv("OCR_RENDER_DPI", "200"))
+    image_scale: float = float(os.getenv("OCR_IMAGE_SCALE", "1.5"))
     max_pages: int = int(os.getenv("OCR_MAX_PAGES", "20"))
     max_upload_bytes: int = int(os.getenv("OCR_MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
     max_image_pixels: int = int(os.getenv("OCR_MAX_IMAGE_PIXELS", "50000000"))
@@ -36,6 +37,8 @@ class Settings:
             raise ValueError("OCR_INFERENCE_CONCURRENCY must be at least 1")
         if not 72 <= self.render_dpi <= 400:
             raise ValueError("OCR_RENDER_DPI must be between 72 and 400")
+        if not 1.0 <= self.image_scale <= 2.0:
+            raise ValueError("OCR_IMAGE_SCALE must be between 1.0 and 2.0")
         if self.max_pages < 1:
             raise ValueError("OCR_MAX_PAGES must be at least 1")
         if self.max_upload_bytes < 1 or self.max_image_pixels < 1:

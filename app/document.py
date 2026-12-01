@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pymupdf
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.config import Settings
 
@@ -34,7 +34,12 @@ def _checked_image(image: Image.Image, settings: Settings) -> Image.Image:
         raise DocumentValidationError(
             f"Image exceeds pixel limit ({width}x{height}; max {settings.max_image_pixels})"
         )
-    return image.convert("RGB")
+    prepared = ImageOps.autocontrast(ImageOps.grayscale(image), cutoff=1).convert("RGB")
+    if max(width, height) >= 100 and settings.image_scale > 1.0:
+        scaled_size = (round(width * settings.image_scale), round(height * settings.image_scale))
+        if scaled_size[0] * scaled_size[1] <= settings.max_image_pixels:
+            prepared = prepared.resize(scaled_size, Image.Resampling.LANCZOS)
+    return prepared
 
 
 def iter_document_pages(path: Path, kind: str, settings: Settings) -> Iterator[tuple[int, Image.Image]]:
