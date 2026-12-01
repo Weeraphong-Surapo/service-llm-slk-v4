@@ -4,7 +4,14 @@ import json
 from types import SimpleNamespace
 
 from app.config import Settings
-from app.llm import OpenAICompatibleExtractor
+import pytest
+
+from app.llm import (
+    LLMExtractionValidationError,
+    OpenAICompatibleExtractor,
+    validate_llm_result,
+)
+from app.schemas import TaxInvoiceData, TaxInvoiceItem
 
 
 class FakeResponse:
@@ -50,3 +57,24 @@ def test_openai_compatible_extractor_validates_structured_json(monkeypatch):
     ).extract_tax_invoice("ยอดรวม 1,000", "extract totals")
     assert result.model == "qwen2.5:7b"
     assert result.data.grand_total == 1000
+
+
+def test_rejects_llm_result_that_conflicts_with_rule_based_totals():
+    baseline = TaxInvoiceData(
+        items=[TaxInvoiceItem(description="Phone 8 - 64GB", amount=29000)],
+        subtotal=29000,
+        vat_amount=2030,
+        grand_total=31030,
+    )
+    candidate = TaxInvoiceData(
+        items=[
+            TaxInvoiceItem(description="Phone 8 - 64GB", amount=29000),
+            TaxInvoiceItem(description="duplicate", amount=29000),
+        ],
+        subtotal=58000,
+        vat_amount=4060,
+        grand_total=62060,
+    )
+
+    with pytest.raises(LLMExtractionValidationError):
+        validate_llm_result(candidate, baseline)

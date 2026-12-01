@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -13,6 +14,10 @@ logger = logging.getLogger(__name__)
 
 
 class LLMExtractionError(RuntimeError):
+    pass
+
+
+class LLMExtractionValidationError(LLMExtractionError):
     pass
 
 
@@ -76,3 +81,33 @@ class OpenAICompatibleExtractor:
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise LLMExtractionError("LLM returned invalid tax invoice JSON") from exc
         return LLMExtractionResult(data=data, model=self.settings.llm_model)
+
+
+def validate_llm_result(candidate: TaxInvoiceData, baseline: TaxInvoiceData) -> None:
+    """Reject model output that conflicts with deterministic OCR extraction."""
+    for field in ("invoice_number", "invoice_date", "subtotal", "vat_amount", "grand_total"):
+        expected = getattr(baseline, field)
+        actual = getattr(candidate, field)
+        if expected is None or actual is None:
+            continue
+        if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+            matches = math.isclose(float(expected), float(actual), abs_tol=0.01)
+        else:
+            matches = expected == actual
+        if not matches:
+            raise LLMExtractionValidationError(f"LLM field conflicts with OCR extraction: {field}")
+
+    if baseline.items and len(candidate.items) != len(baseline.items):
+        raise LLMExtractionValidationError("LLM item count conflicts with OCR extraction")
+
+    if (
+        candidate.subtotal is not None
+        and candidate.vat_amount is not None
+        and candidate.grand_total is not None
+        and not math.isclose(
+            candidate.subtotal + candidate.vat_amount,
+            candidate.grand_total,
+            abs_tol=0.01,
+        )
+    ):
+        raise LLMExtractionValidationError("LLM financial totals do not reconcile")
