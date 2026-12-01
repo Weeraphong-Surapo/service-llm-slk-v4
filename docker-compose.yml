@@ -1,10 +1,9 @@
 services:
   ocr-api:
     platform: linux/amd64
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # Deploy the already-built GPU image; do not rebuild or pull Paddle/CUDA on every deploy.
     image: ocr-engine-service:phase1
+    pull_policy: never
     restart: unless-stopped
     env_file:
       - path: .env
@@ -15,17 +14,21 @@ services:
       OCR_RENDER_DPI: ${OCR_RENDER_DPI:-200}
       OCR_MAX_PAGES: ${OCR_MAX_PAGES:-20}
       LLM_ENABLED: ${LLM_ENABLED:-false}
-      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
+      # The Ollama service is on the external Typhoon LLM network below.
+      LLM_BASE_URL: http://ollama:11434/v1
       LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-30}
     ports:
-      - "${OCR_PORT:-8002}:8000"
+      - "${OCR_PORT:-8003}:8000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     gpus: all
     shm_size: "2gb"
     volumes:
       - paddle-model-cache:/home/ocr/.paddlex
+    networks:
+      - default
+      - typhoon-llm
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/v1/health | grep -q '\"model_ready\":true'"]
       interval: 30s
@@ -39,3 +42,8 @@ services:
 
 volumes:
   paddle-model-cache:
+
+networks:
+  typhoon-llm:
+    external: true
+    name: 8kor1t505lknzffvi0lhjtm2
