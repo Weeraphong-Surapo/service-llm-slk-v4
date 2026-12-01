@@ -137,6 +137,18 @@ def _party(lines: list[str], role: str, tax_id: str | None, phone: str | None) -
     return PartyData(name=name, tax_id=tax_id, address=address, phone=phone)
 
 
+def _labeled_tax_ids(lines: list[str]) -> list[str]:
+    values: list[str] = []
+    for line in lines:
+        if not re.search(r"(?:ผู้เสีย|ภาษี|tax\s*id|ประจำตัว)", line, re.IGNORECASE):
+            continue
+        for candidate in re.findall(r"(?<!\d)([0-9][0-9 -]{10,}[0-9])(?!\d)", line):
+            compact = re.sub(r"\s+", "", candidate)
+            if sum(char.isdigit() for char in compact) >= 10:
+                values.append(compact)
+    return values
+
+
 def _value_after_label(
     blocks: list[tuple[str, float, float | None]], labels: tuple[str, ...]
 ) -> float | None:
@@ -226,7 +238,9 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
     phones = re.findall(r"(?<!\d)0\d{8,9}(?!\d)", joined)
     date = _first_match(r"วันที่\s*:?\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{4})", joined)
     invoice_number = _first_match(r"(?:เลขที่|เลงที|เลที่)\s*([A-Za-z0-9-]+)", joined)
-    invoice_number = invoice_number or _first_match(r"\b((?:IN|IV|RC|QT)-[0-9]+)\b", joined)
+    invoice_number = invoice_number or _first_match(
+        r"\b((?:IN|IV|RC|QT)-?[0-9]+(?:/[0-9]+)?)\b", joined
+    )
     subtotal = _value_after_label(
         blocks,
         ("มูลค่ารวมก่อน", "รวมเป็นเงิน", "รวมเป็นเง็น", "มูลค่าที่คำนวณภาษี"),
@@ -250,14 +264,22 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
             ]
             grand_total = matching_totals[0] if matching_totals else None
     vat_rate = 7.0 if subtotal is not None and vat_amount is not None and abs(vat_amount - subtotal * 0.07) < 0.02 else None
+    labeled_tax_ids = _labeled_tax_ids(lines)
     data = TaxInvoiceData(
         invoice_number=invoice_number,
         invoice_date=date,
-        seller=_party(lines, "seller", tax_ids[0] if tax_ids else None, phones[0] if phones else None),
+        seller=_party(
+            lines,
+            "seller",
+            labeled_tax_ids[0] if labeled_tax_ids else (tax_ids[0] if tax_ids else None),
+            phones[0] if phones else None,
+        ),
         buyer=_party(
             lines,
             "buyer",
-            tax_ids[1] if len(tax_ids) > 1 else None,
+            labeled_tax_ids[1]
+            if len(labeled_tax_ids) > 1
+            else (tax_ids[1] if len(tax_ids) > 1 else None),
             phones[1] if len(phones) > 1 else None,
         ),
         items=_items(pages),

@@ -9,9 +9,10 @@ import pytest
 from app.llm import (
     LLMExtractionValidationError,
     OpenAICompatibleExtractor,
+    preserve_party_contact_evidence,
     validate_llm_result,
 )
-from app.schemas import TaxInvoiceData, TaxInvoiceItem
+from app.schemas import PartyData, TaxInvoiceData, TaxInvoiceItem
 
 
 class FakeResponse:
@@ -92,3 +93,13 @@ def test_normalizes_fractional_vat_rate():
 def test_rejects_suspicious_vat_rate():
     with pytest.raises(LLMExtractionValidationError):
         validate_llm_result(TaxInvoiceData(vat_rate=25), TaxInvoiceData())
+
+
+def test_does_not_keep_llm_phone_not_supported_by_ocr_baseline():
+    baseline = TaxInvoiceData(seller=PartyData(phone=None), buyer=PartyData(phone="0812345678"))
+    candidate = TaxInvoiceData(seller=PartyData(phone="8 - 64GB"), buyer=PartyData(phone=None))
+
+    preserve_party_contact_evidence(candidate, baseline)
+
+    assert candidate.seller.phone is None
+    assert candidate.buyer.phone == "0812345678"

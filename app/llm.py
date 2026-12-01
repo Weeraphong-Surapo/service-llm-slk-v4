@@ -110,6 +110,16 @@ def validate_llm_result(candidate: TaxInvoiceData, baseline: TaxInvoiceData) -> 
         if not math.isclose(float(candidate.vat_rate), float(baseline.vat_rate), abs_tol=0.01):
             raise LLMExtractionValidationError("LLM VAT rate conflicts with OCR extraction")
 
+
+def preserve_party_contact_evidence(candidate: TaxInvoiceData, baseline: TaxInvoiceData) -> None:
+    """Do not allow an LLM to invent contact data from unrelated OCR text."""
+    candidate.seller.phone = baseline.seller.phone
+    candidate.buyer.phone = baseline.buyer.phone
+    if candidate.seller.tax_id is None:
+        candidate.seller.tax_id = baseline.seller.tax_id
+    if candidate.buyer.tax_id is None:
+        candidate.buyer.tax_id = baseline.buyer.tax_id
+
     if baseline.items and len(candidate.items) != len(baseline.items):
         raise LLMExtractionValidationError("LLM item count conflicts with OCR extraction")
 

@@ -22,6 +22,7 @@ from app.llm import (
     LLMExtractionError,
     LLMExtractionValidationError,
     OpenAICompatibleExtractor,
+    preserve_party_contact_evidence,
     validate_llm_result,
 )
 from app.schemas import (
@@ -145,6 +146,7 @@ def _process_document(
                         f"{page.extracted_text}\n\nOCR_BLOCKS_WITH_COORDINATES:\n{block_evidence}", prompt
                     )
                     if document.data is not None:
+                        preserve_party_contact_evidence(llm_result.data, document.data)
                         validate_llm_result(llm_result.data, document.data)
                         filled = {
                             field
