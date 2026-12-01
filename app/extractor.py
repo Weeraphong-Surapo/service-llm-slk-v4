@@ -212,7 +212,9 @@ def _items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
         )
         candidates = [(text, y, x) for text, y, x in blocks if header[1] < y < end_y]
         for description, description_y, description_x in candidates:
-            if _number(description) is not None or description in {
+            if _number(description) is not None or any(
+                label in description for label in ("ผู้รับของ", "ผู้รับสินค้า", "ภาษีมูลค่าเพิ่ม", "จำนวนเงิน")
+            ) or description in {
                 "จำนวน", "หน่วยละ", "จำนวนเงิน", "ราคา", "ส่วนลด", "VAT", "WHT"
             } or re.fullmatch(r"\d+(?:\.\d+)?%", description):
                 continue
@@ -238,7 +240,25 @@ def _items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
                     amount=row_numbers[-1][0],
                 )
             )
-    return items
+    merged: list[TaxInvoiceItem] = []
+    for item in items:
+        continuation = re.fullmatch(r"(\d+(?:\.\d+)?)\s+(.+)", item.description or "")
+        previous = merged[-1] if merged else None
+        if (
+            previous is not None
+            and continuation is not None
+            and item.amount is not None
+            and previous.amount is not None
+            and abs(item.amount - previous.amount) <= 0.02
+            and item.unit_price is not None
+            and previous.unit_price is not None
+            and abs(item.unit_price - previous.unit_price) <= 0.02
+        ):
+            if previous.quantity is None:
+                previous.quantity = float(continuation.group(1))
+            continue
+        merged.append(item)
+    return merged
 
 
 def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> StructuredDocument:
