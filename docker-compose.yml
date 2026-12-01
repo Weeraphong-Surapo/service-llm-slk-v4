@@ -1,8 +1,9 @@
 services:
   ocr-api:
     platform: linux/amd64
-    # Deploy the already-built GPU image; do not rebuild Paddle/CUDA on every deploy.
+    # Deploy the already-built GPU image; do not rebuild or pull Paddle/CUDA on every deploy.
     image: ocr-engine-service:phase1
+    pull_policy: never
     restart: unless-stopped
     env_file:
       - path: .env
