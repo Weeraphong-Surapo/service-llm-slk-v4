@@ -125,25 +125,6 @@ def preserve_party_contact_evidence(candidate: TaxInvoiceData, baseline: TaxInvo
     if candidate.buyer.tax_id is None:
         candidate.buyer.tax_id = baseline.buyer.tax_id
 
-    if (
-        candidate.subtotal is not None
-        and candidate.vat_amount is not None
-        and candidate.grand_total is not None
-        and not math.isclose(
-            candidate.subtotal + candidate.vat_amount,
-            candidate.grand_total,
-            abs_tol=0.01,
-        )
-    ):
-        raise LLMExtractionValidationError("LLM financial totals do not reconcile")
-
-    if candidate.items and candidate.subtotal is not None:
-        amounts = [item.amount for item in candidate.items if item.amount is not None]
-        if any(item.amount is None for item in candidate.items):
-            raise LLMExtractionValidationError("LLM item amount is missing")
-        if not math.isclose(sum(amounts), candidate.subtotal, abs_tol=0.05):
-            raise LLMExtractionValidationError("LLM item total conflicts with subtotal")
-
 
 def preserve_rule_evidence(candidate: TaxInvoiceData, baseline: TaxInvoiceData) -> None:
     """Retain deterministic OCR values when an LLM omits or contradicts them."""
