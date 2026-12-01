@@ -132,8 +132,10 @@ def sanitize_financial_data(data: TaxInvoiceData, warnings: list[str]) -> None:
             data.items = []
             if "item_total_conflict" not in warnings:
                 warnings.append("item_total_conflict")
-        elif not item_math_valid and "item_line_conflict" not in warnings:
-            warnings.append("item_line_conflict")
+        else:
+            warnings[:] = [warning for warning in warnings if warning != "item_total_conflict"]
+            if not item_math_valid and "item_line_conflict" not in warnings:
+                warnings.append("item_line_conflict")
 
 
 def _blocks(pages: Iterable[PageResult]) -> list[tuple[str, float, float | None]]:

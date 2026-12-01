@@ -139,3 +139,18 @@ def test_sanitize_infers_standard_vat_rate_from_reconciled_amounts():
     sanitize_financial_data(data, warnings)
 
     assert data.vat_rate == 7
+
+
+def test_sanitize_removes_stale_item_conflict_after_reconciled_llm_items():
+    from app.schemas import TaxInvoiceData, TaxInvoiceItem
+
+    data = TaxInvoiceData(
+        items=[TaxInvoiceItem(description="item", quantity=2, unit_price=50, amount=100)],
+        subtotal=100,
+    )
+    warnings = ["item_total_conflict"]
+
+    sanitize_financial_data(data, warnings)
+
+    assert data.items
+    assert "item_total_conflict" not in warnings
