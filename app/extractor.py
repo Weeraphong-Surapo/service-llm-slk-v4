@@ -140,7 +140,7 @@ def _party(lines: list[str], role: str, tax_id: str | None, phone: str | None) -
 def _labeled_tax_ids(lines: list[str]) -> list[str]:
     values: list[str] = []
     for line in lines:
-        if not re.search(r"(?:ผู้เสีย|ภาษี|tax\s*id|ประจำตัว)", line, re.IGNORECASE):
+        if not re.search(r"(?:ผู้เสีย|ผูเสีย|ภาษี|กาษี|tax\s*id|ประจำตัว)", line, re.IGNORECASE):
             continue
         for candidate in re.findall(r"(?<!\d)([0-9][0-9 -]{10,}[0-9])(?!\d)", line):
             compact = re.sub(r"\s+", "", candidate)
