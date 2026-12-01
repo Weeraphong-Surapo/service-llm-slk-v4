@@ -109,3 +109,32 @@ def test_sanitize_normalizes_fractional_vat_rate():
 
     assert data.vat_rate == 7
     assert warnings == []
+
+
+def test_extracts_unlabeled_buyer_tax_id_and_hyphenated_seller_phone():
+    page = _page(
+        [
+            "โทร. 034-494234, 034-494235",
+            "เลขประจำตัวผู้เสียภาษีอากร 0743538000330",
+            "บริษัท แสงไทย ฟิคิ้งอุคลสาหกรรม จำกัด(สำนักงานใหญ่)",
+            "0105549135760",
+        ]
+    )
+
+    data = extract_tax_invoice([page]).data
+
+    assert data is not None
+    assert data.seller.tax_id == "0743538000330"
+    assert data.seller.phone == "034-494234"
+    assert data.buyer.tax_id == "0105549135760"
+
+
+def test_sanitize_infers_standard_vat_rate_from_reconciled_amounts():
+    from app.schemas import TaxInvoiceData
+
+    data = TaxInvoiceData(subtotal=13999, vat_amount=979.93, grand_total=14978.93)
+    warnings = []
+
+    sanitize_financial_data(data, warnings)
+
+    assert data.vat_rate == 7

@@ -92,6 +92,15 @@ def build_field_quality(
 
 def sanitize_financial_data(data: TaxInvoiceData, warnings: list[str]) -> None:
     """Clear financial values when the available evidence cannot reconcile."""
+    subtotal = data.subtotal
+    if (
+        data.vat_rate is None
+        and subtotal is not None
+        and subtotal != 0
+        and data.vat_amount is not None
+        and abs(data.vat_amount - subtotal * 0.07) <= 0.02
+    ):
+        data.vat_rate = 7
     if data.vat_rate is not None and 0 < data.vat_rate <= 1:
         data.vat_rate = round(data.vat_rate * 100, 4)
     if data.vat_rate is not None and data.vat_rate not in {0, 7}:
@@ -170,12 +179,13 @@ def _labeled_tax_ids(lines: list[str]) -> list[str]:
 
 def _party_tax_ids(lines: list[str], fallback: list[str]) -> tuple[str | None, str | None]:
     """Prefer the hyphenated seller tax ID seen in Thai invoice headers."""
-    labeled = _labeled_tax_ids(lines) or fallback
-    if not labeled:
+    labeled = _labeled_tax_ids(lines)
+    available = list(dict.fromkeys(labeled + fallback))
+    if not available:
         return None, None
-    seller = next((value for value in labeled if "-" in value), labeled[0])
-    remaining = [value for value in labeled if value != seller]
-    buyer = remaining[0] if remaining else (labeled[1] if len(labeled) > 1 else None)
+    seller = next((value for value in labeled if "-" in value), labeled[0] if labeled else available[0])
+    remaining = [value for value in available if value != seller]
+    buyer = remaining[0] if remaining else None
     return seller, buyer
 
 
@@ -285,7 +295,7 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
     lines = [text for text, _, _ in blocks]
     joined = "\n".join(page.extracted_text for page in pages)
     tax_ids = re.findall(r"(?<!\d)\d{13}(?!\d)", joined)
-    phones = re.findall(r"(?<!\d)0\d{8,9}(?!\d)", joined)
+    phones = re.findall(r"(?<!\d)(0\d(?:[ -]?\d){7,9})(?!\d)", joined)
     date = _first_match(r"วันที่\s*:?\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{4})", joined)
     invoice_number = _first_match(r"(?:เลขที่|เลงที|เลที่)\s*([A-Za-z0-9-]+)", joined)
     invoice_number = invoice_number or _first_match(
