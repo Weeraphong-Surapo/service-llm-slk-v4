@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import json
 import logging
 import tempfile
 import time
@@ -22,6 +21,7 @@ from app.llm import (
     LLMExtractionError,
     LLMExtractionValidationError,
     OpenAICompatibleExtractor,
+    prepare_llm_ocr_context,
     preserve_party_contact_evidence,
     validate_llm_result,
 )
@@ -131,19 +131,8 @@ def _process_document(
             document = extract_tax_invoice([page], prompt)
             if settings.llm_enabled and prompt:
                 try:
-                    block_evidence = json.dumps(
-                        [
-                            {
-                                "text": block.text,
-                                "confidence": block.confidence,
-                                "points": [point.model_dump() for point in block.bounding_box.points],
-                            }
-                            for block in page.text_blocks
-                        ],
-                        ensure_ascii=False,
-                    )
                     llm_result = OpenAICompatibleExtractor(settings).extract_tax_invoice(
-                        f"{page.extracted_text}\n\nOCR_BLOCKS_WITH_COORDINATES:\n{block_evidence}", prompt
+                        prepare_llm_ocr_context(page.extracted_text), prompt
                     )
                     if document.data is not None:
                         preserve_party_contact_evidence(llm_result.data, document.data)

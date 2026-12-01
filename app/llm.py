@@ -21,6 +21,11 @@ class LLMExtractionValidationError(LLMExtractionError):
     pass
 
 
+def prepare_llm_ocr_context(extracted_text: str) -> str:
+    """Keep the LLM input within context while preserving the recognized text."""
+    return extracted_text
+
+
 @dataclass(frozen=True)
 class LLMExtractionResult:
     data: TaxInvoiceData

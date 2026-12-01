@@ -9,6 +9,7 @@ import pytest
 from app.llm import (
     LLMExtractionValidationError,
     OpenAICompatibleExtractor,
+    prepare_llm_ocr_context,
     preserve_party_contact_evidence,
     validate_llm_result,
 )
@@ -103,3 +104,9 @@ def test_does_not_keep_llm_phone_not_supported_by_ocr_baseline():
 
     assert candidate.seller.phone is None
     assert candidate.buyer.phone == "0812345678"
+
+
+def test_llm_context_uses_recognized_text_without_coordinate_blob():
+    text = "เลขที่ V0-2026-09-642\nรวมเป็นเงิน 13,999.00"
+
+    assert prepare_llm_ocr_context(text) == text
