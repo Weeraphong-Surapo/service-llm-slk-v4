@@ -67,6 +67,9 @@ def test_extracts_tax_invoice_columns_without_inventing_values():
     assert data.vat_rate == 7.0
     assert data.vat_amount == 65.42
     assert data.grand_total == 1000.0
+    assert result.field_quality["grand_total"].confidence == 0.95
+    assert result.field_quality["grand_total"].validation == "arithmetic_passed"
+    assert result.field_quality["grand_total"].source == "ocr_rule"
 
 
 def test_extracts_total_when_value_is_before_label_in_ocr_order():
@@ -74,3 +77,9 @@ def test_extracts_total_when_value_is_before_label_in_ocr_order():
     result = extract_tax_invoice([page])
     assert result.data is not None
     assert result.data.grand_total == 1000.0
+
+
+def test_field_quality_marks_missing_values_without_inventing_confidence():
+    result = extract_tax_invoice([_page(["ยอดรวม", "1,000"])])
+    assert result.field_quality["grand_total"].confidence == 0.2
+    assert result.field_quality["grand_total"].validation == "financial_total_conflict"

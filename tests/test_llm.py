@@ -78,3 +78,17 @@ def test_rejects_llm_result_that_conflicts_with_rule_based_totals():
 
     with pytest.raises(LLMExtractionValidationError):
         validate_llm_result(candidate, baseline)
+
+
+def test_normalizes_fractional_vat_rate():
+    baseline = TaxInvoiceData(vat_rate=7)
+    candidate = TaxInvoiceData(vat_rate=0.07)
+
+    validate_llm_result(candidate, baseline)
+
+    assert candidate.vat_rate == 7
+
+
+def test_rejects_suspicious_vat_rate():
+    with pytest.raises(LLMExtractionValidationError):
+        validate_llm_result(TaxInvoiceData(vat_rate=25), TaxInvoiceData())

@@ -10,6 +10,7 @@ from app.schemas import (
     StructuredDocument,
     TaxInvoiceData,
     TaxInvoiceItem,
+    FieldQuality,
 )
 
 _NUMBER = r"[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?"
@@ -25,6 +26,68 @@ def _number(value: str) -> float | None:
 def _numeric_text(value: str) -> float | None:
     match = re.fullmatch(rf"\s*({_NUMBER})(?:\s+(?:บาท|บาก))?\s*", value)
     return _number(match.group(1)) if match else None
+
+
+def _evidence(pages: list[PageResult], value: object) -> str | None:
+    if value is None:
+        return None
+    needle = str(value).replace(",", "")
+    for page in pages:
+        for line in page.extracted_text.splitlines():
+            compact = line.replace(",", "")
+            if needle and needle in compact:
+                return line.strip()[:240]
+    return None
+
+
+def build_field_quality(
+    data: TaxInvoiceData,
+    pages: list[PageResult],
+    source: str = "ocr_rule",
+    warnings: list[str] | None = None,
+) -> dict[str, FieldQuality]:
+    warnings = warnings or []
+    quality: dict[str, FieldQuality] = {}
+    values = {
+        "invoice_number": data.invoice_number,
+        "invoice_date": data.invoice_date,
+        "subtotal": data.subtotal,
+        "vat_rate": data.vat_rate,
+        "vat_amount": data.vat_amount,
+        "grand_total": data.grand_total,
+        "items": data.items,
+    }
+    financial_ok = (
+        data.subtotal is not None
+        and data.vat_amount is not None
+        and data.grand_total is not None
+        and abs(data.subtotal + data.vat_amount - data.grand_total) <= 0.01
+    )
+    for field, value in values.items():
+        if value is None or value == []:
+            quality[field] = FieldQuality(
+                confidence=0.0,
+                source="none",
+                validation="missing",
+            )
+            continue
+        if field in {"subtotal", "vat_amount", "grand_total"} and not financial_ok:
+            quality[field] = FieldQuality(
+                confidence=0.2,
+                source=source,
+                validation="financial_total_conflict",
+                evidence=_evidence(pages, value),
+            )
+            continue
+        validation = "arithmetic_passed" if field in {"subtotal", "vat_amount", "grand_total"} else "present"
+        confidence = 0.95 if validation == "arithmetic_passed" else (0.85 if source == "llm_validated" else 0.9)
+        quality[field] = FieldQuality(
+            confidence=confidence,
+            source=source,
+            validation=validation,
+            evidence=_evidence(pages, value) if field != "items" else None,
+        )
+    return quality
 
 
 def _blocks(pages: Iterable[PageResult]) -> list[tuple[str, float, float | None]]:
@@ -195,9 +258,11 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
     }.items():
         if value is None:
             missing.append(f"missing_{field}")
-    return StructuredDocument(
+    result = StructuredDocument(
         extraction_status="partial" if missing else "completed",
         document_type=DocumentType.tax_invoice,
         data=data,
         warnings=missing + (["prompt_received"] if prompt else []),
     )
+    result.field_quality = build_field_quality(data, pages, warnings=result.warnings)
+    return result

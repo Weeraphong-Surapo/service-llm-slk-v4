@@ -97,6 +97,17 @@ def validate_llm_result(candidate: TaxInvoiceData, baseline: TaxInvoiceData) -> 
         if not matches:
             raise LLMExtractionValidationError(f"LLM field conflicts with OCR extraction: {field}")
 
+    if candidate.vat_rate is not None:
+        if 0 < candidate.vat_rate <= 1:
+            candidate.vat_rate = round(candidate.vat_rate * 100, 4)
+        if not math.isclose(float(candidate.vat_rate), 0.0, abs_tol=0.01) and not math.isclose(
+            float(candidate.vat_rate), 7.0, abs_tol=0.01
+        ):
+            raise LLMExtractionValidationError("LLM returned an unsupported VAT rate")
+    if baseline.vat_rate is not None and candidate.vat_rate is not None:
+        if not math.isclose(float(candidate.vat_rate), float(baseline.vat_rate), abs_tol=0.01):
+            raise LLMExtractionValidationError("LLM VAT rate conflicts with OCR extraction")
+
     if baseline.items and len(candidate.items) != len(baseline.items):
         raise LLMExtractionValidationError("LLM item count conflicts with OCR extraction")
 

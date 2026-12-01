@@ -16,7 +16,7 @@ from fastapi.responses import PlainTextResponse
 from app.config import settings
 from app.document import DocumentValidationError, detect_document_kind, iter_document_pages
 from app.engine import ModelUnavailableError, PaddleOCRProvider, gpu_diagnostics
-from app.extractor import extract_tax_invoice
+from app.extractor import build_field_quality, extract_tax_invoice
 from app.llm import (
     LLMExtractionError,
     LLMExtractionValidationError,
@@ -134,11 +134,23 @@ def _process_document(
                     )
                     if document.data is not None:
                         validate_llm_result(llm_result.data, document.data)
+                        filled = {
+                            field
+                            for field in ("invoice_date", "invoice_number", "subtotal", "vat_amount", "grand_total")
+                            if getattr(document.data, field) is None and getattr(llm_result.data, field) is not None
+                        }
+                        document.warnings = [
+                            warning
+                            for warning in document.warnings
+                            if warning != "prompt_received"
+                            and warning.removeprefix("missing_") not in filled
+                        ]
+                        document.warnings.extend(f"llm_filled_{field}" for field in sorted(filled))
                     document.data = llm_result.data
                     document.extraction_status = "completed"
-                    document.warnings = [
-                        warning for warning in document.warnings if warning != "prompt_received"
-                    ]
+                    document.field_quality = build_field_quality(
+                        llm_result.data, [page], source="llm_validated", warnings=document.warnings
+                    )
                 except LLMExtractionValidationError:
                     document.warnings.append("llm_extraction_invalid_using_rules")
                     logger.warning("LLM extraction conflicted with OCR; retaining rule-based result")

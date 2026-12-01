@@ -67,11 +67,19 @@ class TaxInvoiceData(BaseModel):
     grand_total: float | None = None
 
 
+class FieldQuality(BaseModel):
+    confidence: float = Field(ge=0, le=1)
+    source: str
+    validation: str
+    evidence: str | None = None
+
+
 class StructuredDocument(BaseModel):
     schema_version: str = "1.0"
     extraction_status: Literal["not_available", "partial", "completed"] = "not_available"
     document_type: DocumentType
     data: TaxInvoiceData | None = None
+    field_quality: dict[str, FieldQuality] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
 
 
