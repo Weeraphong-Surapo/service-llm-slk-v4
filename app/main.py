@@ -22,7 +22,7 @@ from app.llm import (
     LLMExtractionValidationError,
     OpenAICompatibleExtractor,
     prepare_llm_ocr_context,
-    preserve_party_contact_evidence,
+    preserve_rule_evidence,
     validate_llm_result,
 )
 from app.schemas import (
@@ -135,7 +135,7 @@ def _process_document(
                         prepare_llm_ocr_context(page.extracted_text), prompt
                     )
                     if document.data is not None:
-                        preserve_party_contact_evidence(llm_result.data, document.data)
+                        preserve_rule_evidence(llm_result.data, document.data)
                         validate_llm_result(llm_result.data, document.data)
                         filled = {
                             field

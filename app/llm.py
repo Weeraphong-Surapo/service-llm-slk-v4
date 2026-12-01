@@ -143,3 +143,17 @@ def preserve_party_contact_evidence(candidate: TaxInvoiceData, baseline: TaxInvo
             raise LLMExtractionValidationError("LLM item amount is missing")
         if not math.isclose(sum(amounts), candidate.subtotal, abs_tol=0.05):
             raise LLMExtractionValidationError("LLM item total conflicts with subtotal")
+
+
+def preserve_rule_evidence(candidate: TaxInvoiceData, baseline: TaxInvoiceData) -> None:
+    """Retain deterministic OCR values when an LLM omits or contradicts them."""
+    preserve_party_contact_evidence(candidate, baseline)
+    if baseline.seller.tax_id is not None:
+        candidate.seller.tax_id = baseline.seller.tax_id
+    if baseline.buyer.tax_id is not None:
+        candidate.buyer.tax_id = baseline.buyer.tax_id
+    elif candidate.buyer.tax_id is not None and candidate.buyer.tax_id == candidate.seller.tax_id:
+        candidate.buyer.tax_id = None
+    for field in ("invoice_number", "invoice_date", "subtotal", "vat_amount", "grand_total"):
+        if getattr(candidate, field) is None:
+            setattr(candidate, field, getattr(baseline, field))

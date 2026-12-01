@@ -11,6 +11,7 @@ from app.llm import (
     OpenAICompatibleExtractor,
     prepare_llm_ocr_context,
     preserve_party_contact_evidence,
+    preserve_rule_evidence,
     validate_llm_result,
 )
 from app.schemas import PartyData, TaxInvoiceData, TaxInvoiceItem
@@ -110,3 +111,20 @@ def test_llm_context_uses_recognized_text_without_coordinate_blob():
     text = "เลขที่ V0-2026-09-642\nรวมเป็นเงิน 13,999.00"
 
     assert prepare_llm_ocr_context(text) == text
+
+
+def test_rule_evidence_keeps_invoice_number_and_party_tax_ids_when_llm_omits_or_invents_them():
+    baseline = TaxInvoiceData(
+        invoice_number="RC928",
+        seller=PartyData(tax_id="0123456587698"),
+        buyer=PartyData(tax_id="1092300098712"),
+    )
+    candidate = TaxInvoiceData(
+        seller=PartyData(tax_id="0123456587698"),
+        buyer=PartyData(tax_id="0123456587698"),
+    )
+
+    preserve_rule_evidence(candidate, baseline)
+
+    assert candidate.invoice_number == "RC928"
+    assert candidate.buyer.tax_id == "1092300098712"
