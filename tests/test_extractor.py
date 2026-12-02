@@ -189,3 +189,18 @@ def test_layout_items_keep_direct_amount_when_unit_price_and_discount_share_a_bl
     assert items[0].quantity == 125
     assert items[0].unit_price is None
     assert items[0].amount == 4275
+
+
+def test_sanitize_keeps_direct_items_when_the_table_is_partial():
+    from app.schemas import TaxInvoiceData, TaxInvoiceItem
+
+    data = TaxInvoiceData(
+        items=[TaxInvoiceItem(description="evidenced row", amount=4275)],
+        subtotal=7695,
+    )
+    warnings = []
+
+    sanitize_financial_data(data, warnings)
+
+    assert len(data.items) == 1
+    assert "item_total_conflict" in warnings

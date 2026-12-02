@@ -129,7 +129,6 @@ def sanitize_financial_data(data: TaxInvoiceData, warnings: list[str]) -> None:
             sum(complete_amounts) - data.subtotal
         ) <= 0.05
         if not item_sum_valid:
-            data.items = []
             if "item_total_conflict" not in warnings:
                 warnings.append("item_total_conflict")
         else:
