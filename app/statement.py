@@ -68,7 +68,9 @@ def extract_bank_statement(pages: list[PageResult]) -> StatementDocument:
         description = next((line for line in content if not re.fullmatch(_AMOUNT, line)), None)
         channel = next((line for line in content if line in {"K PLUS SME", "K BIZ"} or "Internet/Mobile" in line), None)
         amount, balance = amounts[-2:]
-        is_debit = description is not None and ("โอนเงิน" in description or "ค่าธรรมเนียม" in description or "ภาษีหัก" in description)
+        is_debit = description is not None and not description.startswith("รับโอน") and (
+            "โอนเงิน" in description or "ค่าธรรมเนียม" in description or "ภาษีหัก" in description
+        )
         transactions.append(
             BankTransaction(
                 date=row[0],

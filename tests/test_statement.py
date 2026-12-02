@@ -42,3 +42,20 @@ K PLUS SME""",
     assert document.data.transactions[0].balance == 369931.72
     assert document.data.transactions[1].debit == 369685.0
     assert document.data.transactions[1].balance == 246.72
+
+
+def test_classifies_received_transfer_as_credit_not_debit():
+    page = _page(
+        1,
+        """27-02-25
+02:21
+รับโอนเงินอัตโนมัติ
+847,800.04
+848,046.76
+โอนเข้า/หักบัญชีอัตโนมัติ""",
+    )
+
+    transaction = extract_bank_statement([page]).data.transactions[0]
+
+    assert transaction.credit == 847800.04
+    assert transaction.debit is None
