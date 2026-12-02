@@ -151,6 +151,25 @@ def test_low_ocr_confidence_uses_each_field_threshold_and_requires_ocr_provenanc
     assert result.review_required is True
 
 
+def test_layout_exception_codes_ignores_a_malformed_string_value():
+    evidence = {"source": "ocr", "evidence": "visible"}
+    result = evaluate_transaction_exceptions(
+        [
+            {
+                "opening_balance": "100.00",
+                "date": "01-01-25",
+                "debit": "10.00",
+                "balance": "90.00",
+                "layout_exception_codes": "layout_missing_balance",
+                "provenance": {"date": evidence, "debit": evidence, "balance": evidence},
+            }
+        ]
+    )
+
+    assert result.exceptions == []
+    assert result.review_required is False
+
+
 def test_low_ocr_confidence_ignores_missing_confidence_and_non_ocr_provenance():
     result = evaluate_transaction_exceptions(
         [

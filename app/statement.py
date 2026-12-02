@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import re
+import time
 from io import BytesIO
-from typing import Any, Mapping, Protocol
+from typing import TYPE_CHECKING, Any, Mapping, Protocol
 
 from PIL import Image
 from dataclasses import dataclass
@@ -12,6 +13,9 @@ from pydantic import BaseModel, Field
 from app.schemas import PageResult, TextBlock
 from app.transaction_exceptions import BLOCKING_EXCEPTION_CODES, evaluate_transaction_exceptions
 from app.vlm import accept_transaction_row, crop_transaction_row
+
+if TYPE_CHECKING:
+    from app.observability import StatementJobObservability
 
 _AMOUNT = r"[0-9][0-9,]*\.\d{2}"
 _DATE = r"\d{2}-\d{2}-\d{2}"
@@ -28,6 +32,7 @@ class BankTransaction(BaseModel):
     teller_no: str | None = None
     review_required: bool = False
     exception_codes: list[str] = Field(default_factory=list)
+    layout_exception_codes: list[str] = Field(default_factory=list)
     field_provenance: dict[str, dict[str, Any]] = Field(default_factory=dict)
     evidence: list[str] = Field(default_factory=list)
 
@@ -76,6 +81,7 @@ def _apply_transaction_evaluation(
                 "credit": transaction.credit,
                 "balance": transaction.balance,
                 "provenance": transaction.field_provenance,
+                "layout_exception_codes": transaction.layout_exception_codes,
             }
             for transaction in transactions
         ],
@@ -209,22 +215,56 @@ def extract_bank_statement_layout(
     account = right_of("เลขที่บัญชี")
     period = right_of("รอบระหว่าง") or ""
     period_match = re.search(r"(\d{2}/\d{2}/\d{4})\s*-?\s*(\d{2}/\d{2}/\d{4})", period)
-    starts = [row for row in rows if row[1] < 260 and re.fullmatch(_DATE, row[0].text.strip())]
+    starts = [
+        (block, x, y, max(point.y for point in block.bounding_box.points))
+        for block, x, y in rows
+        if x < 260 and re.fullmatch(_DATE, block.text.strip())
+    ]
     transactions: list[BankTransaction] = []
-    for index, (date_block, _, y) in enumerate(starts):
-        end_y = starts[index + 1][2] - 1 if index + 1 < len(starts) else float("inf")
+    for index, (date_block, _, y, date_bottom) in enumerate(starts):
+        next_start_y = starts[index + 1][2] if index + 1 < len(starts) else None
+        end_y = next_start_y - 1 if next_start_y is not None else float("inf")
         cells = [row for row in rows if y - 8 <= row[2] < end_y]
         evidence = [cell[0].text.strip() for cell in cells]
-        amount_block = next((block for block, x, _ in cells if 560 <= x < 790 and re.search(_AMOUNT, block.text)), None)
-        balance_block = next((block for block, x, _ in cells if 790 <= x < 960 and re.search(_AMOUNT, block.text)), None)
-        if amount_block is None or balance_block is None:
-            continue
-        amount_match = re.search(_AMOUNT, amount_block.text)
-        balance_match = re.search(_AMOUNT, balance_block.text)
-        if amount_match is None or balance_match is None:
-            continue
-        amount = _amount(amount_match.group(0))
-        balance = _amount(balance_match.group(0))
+        layout_codes: list[str] = []
+        if next_start_y is not None and next_start_y < date_bottom:
+            layout_codes.append("layout_row_bounds_overlap")
+        if index and y < starts[index - 1][3]:
+            layout_codes.append("layout_row_bounds_overlap")
+
+        def x_bounds(block: TextBlock) -> tuple[float, float]:
+            return (
+                min(point.x for point in block.bounding_box.points),
+                max(point.x for point in block.bounding_box.points),
+            )
+
+        numeric_cells = [(block, x, cell_y) for block, x, cell_y in cells if re.search(_AMOUNT, block.text)]
+        if any(left < 790 < right for block, _, _ in numeric_cells for left, right in [x_bounds(block)]):
+            layout_codes.append("layout_column_boundary_ambiguous")
+        amount_block = next(
+            (
+                block
+                for block, x, _ in numeric_cells
+                if 560 <= x and x_bounds(block)[1] <= 790
+            ),
+            None,
+        )
+        balance_block = next(
+            (
+                block
+                for block, x, _ in numeric_cells
+                if 790 <= x and x_bounds(block)[1] <= 960
+            ),
+            None,
+        )
+        amount_match = re.search(_AMOUNT, amount_block.text) if amount_block is not None else None
+        balance_match = re.search(_AMOUNT, balance_block.text) if balance_block is not None else None
+        if amount_match is None:
+            layout_codes.append("layout_missing_amount")
+        if balance_match is None:
+            layout_codes.append("layout_missing_balance")
+        amount = _amount(amount_match.group(0)) if amount_match is not None else None
+        balance = _amount(balance_match.group(0)) if balance_match is not None else None
         time = next((block.text.strip() for block, x, _ in cells if 260 <= x < 330 and re.fullmatch(r"\d{2}:\d{2}", block.text.strip())), None)
         description = next((block.text.strip() for block, x, _ in cells if 330 <= x < 560), None)
         channel = next((block.text.strip() for block, x, _ in cells if 790 <= x < 1110 and any(k in block.text for k in ("K PLUS", "K BIZ", "Internet"))), None)
@@ -232,6 +272,11 @@ def extract_bank_statement_layout(
             channel = re.sub(r"^[0-9,.]+", "", channel).strip()
         is_debit = description is not None and "รับโอน" not in description and ("โอน" in description or "ค่าธรรมเนียม" in description or "ภาษีหัก" in description)
         direction = "debit" if is_debit else "credit"
+        field_provenance = {"date": _field_provenance(date_block)}
+        if amount_block is not None:
+            field_provenance[direction] = _field_provenance(amount_block)
+        if balance_block is not None:
+            field_provenance["balance"] = _field_provenance(balance_block)
         transactions.append(BankTransaction(
             date=date_block.text.strip(),
             time=time,
@@ -240,11 +285,8 @@ def extract_bank_statement_layout(
             credit=None if is_debit else amount,
             balance=balance,
             channel=channel,
-            field_provenance={
-                "date": _field_provenance(date_block),
-                direction: _field_provenance(amount_block),
-                "balance": _field_provenance(balance_block),
-            },
+            layout_exception_codes=list(dict.fromkeys(layout_codes)),
+            field_provenance=field_provenance,
             evidence=evidence,
         ))
     document = StatementDocument(data=BankStatementData(account_number=account, period_start=period_match.group(1) if period_match else None, period_end=period_match.group(2) if period_match else None, transactions=transactions), warnings=[] if transactions else ["no_statement_transactions_extracted"])
@@ -272,14 +314,18 @@ def extract_bank_statement_hybrid(
     vision_extractor: TransactionVisionExtractor,
     *,
     ocr_confidence_thresholds: Mapping[str, float] | None = None,
+    observability: StatementJobObservability | None = None,
 ) -> StatementDocument:
     """Merge coordinate-derived financial fields with per-page VLM row text."""
+    layout_started = time.perf_counter()
     page_documents = [
         extract_bank_statement_layout(
             [page], evaluate=False, ocr_confidence_thresholds=ocr_confidence_thresholds
         )
         for page in pages
     ]
+    if observability is not None:
+        observability.add_stage_duration("layout", time.perf_counter() - layout_started)
     first = next(
         (document.data for document in page_documents if document.data.account_number or document.data.period_start),
         BankStatementData(),
@@ -301,7 +347,10 @@ def extract_bank_statement_hybrid(
                 vlm_json_valid=True,
             )
             if not numeric_accepted and image is not None and index < len(crops):
+                vlm_started = time.perf_counter()
                 try:
+                    if observability is not None:
+                        observability.record_vlm_call()
                     vlm_data = vision_extractor.extract_transaction_text(_row_png(image, crops[index]))
                     description = vlm_data.get("description")
                     teller_no = vlm_data.get("teller_no")
@@ -310,15 +359,23 @@ def extract_bank_statement_hybrid(
                         transaction.teller_no = teller_no
                 except Exception:
                     pass
+                finally:
+                    if observability is not None:
+                        observability.add_stage_duration("vlm", time.perf_counter() - vlm_started)
             previous_balance = transaction.balance
             transactions.append(transaction)
 
     if not transactions and "no_statement_transactions_extracted" not in warnings:
         warnings.append("no_statement_transactions_extracted")
-    elif _apply_transaction_evaluation(
-        transactions, ocr_confidence_thresholds=ocr_confidence_thresholds
-    ):
-        warnings.append("transaction_review_required")
+    else:
+        reconciliation_started = time.perf_counter()
+        review_required = _apply_transaction_evaluation(
+            transactions, ocr_confidence_thresholds=ocr_confidence_thresholds
+        )
+        if observability is not None:
+            observability.add_stage_duration("reconciliation", time.perf_counter() - reconciliation_started)
+        if review_required:
+            warnings.append("transaction_review_required")
     return StatementDocument(
         data=BankStatementData(
             account_number=first.account_number,

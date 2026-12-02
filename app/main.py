@@ -24,6 +24,7 @@ from app.llm import (
     prepare_llm_ocr_context,
     preserve_rule_evidence,
 )
+from app.observability import StatementJobObservability
 from app.statement import extract_bank_statement_hybrid
 from app.vlm import LocalVisionExtractor
 from app.schemas import (
@@ -114,19 +115,39 @@ def _process_document(
     response_type: ResponseType,
     response_schema: ResponseSchema,
     prompt: str | None,
+    job_id: str | None = None,
 ) -> DocumentResult:
     started = time.perf_counter()
+    job_id = job_id or str(uuid.uuid4())
+    statement_observability = (
+        StatementJobObservability(job_id=job_id)
+        if response_schema == ResponseSchema.bank_statement_v1
+        else None
+    )
     pages = []
     statement_images = {}
     try:
-        for page_number, image in iter_document_pages(path, kind, settings):
+        page_iterator = iter_document_pages(path, kind, settings)
+        while True:
+            render_started = time.perf_counter()
+            try:
+                page_number, image = next(page_iterator)
+            except StopIteration:
+                break
+            finally:
+                if statement_observability is not None:
+                    statement_observability.add_stage_duration("render", time.perf_counter() - render_started)
             if response_schema == ResponseSchema.bank_statement_v1:
+                ocr_started = time.perf_counter()
                 try:
                     pages.append(provider.recognize(image, page_number))
                     statement_images[page_number] = image
                 except Exception:
                     image.close()
                     raise
+                finally:
+                    if statement_observability is not None:
+                        statement_observability.add_stage_duration("ocr", time.perf_counter() - ocr_started)
             else:
                 try:
                     pages.append(provider.recognize(image, page_number))
@@ -181,12 +202,14 @@ def _process_document(
             )
         )
     elif response_schema == ResponseSchema.bank_statement_v1:
+        assert statement_observability is not None
         try:
             statement = extract_bank_statement_hybrid(
                 pages,
                 statement_images,
                 LocalVisionExtractor(settings.vlm_base_url, "qwen2.5vl:7b"),
                 ocr_confidence_thresholds=settings.statement_ocr_field_confidence_thresholds,
+                observability=statement_observability,
             )
         finally:
             for image in statement_images.values():
@@ -198,10 +221,16 @@ def _process_document(
             warnings=statement.warnings,
         )
         structured_documents.append(structured_data)
+        statement_observability.log_completion(
+            page_count=len(pages),
+            transaction_count=len(statement.data.transactions),
+            exception_count=sum(len(transaction.exception_codes) for transaction in statement.data.transactions),
+            review_count=sum(transaction.review_required for transaction in statement.data.transactions),
+        )
     else:
         structured_data = StructuredDocument(document_type=document_type)
     result = DocumentResult(
-        job_id=str(uuid.uuid4()),
+        job_id=job_id,
         document_type=document_type,
         prompt=prompt,
         response_type=response_type,
@@ -263,6 +292,7 @@ async def ocr(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=provider.error or "OCR model is unavailable",
         )
+    job_id = str(uuid.uuid4())
     path = await _save_upload(file)
     try:
         kind = detect_document_kind(path, file.filename, file.content_type)
@@ -275,6 +305,7 @@ async def ocr(
             response_type,
             response_schema,
             prompt,
+            job_id,
         )
         if response_type == ResponseType.text:
             return PlainTextResponse(

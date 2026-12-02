@@ -18,6 +18,10 @@ BLOCKING_EXCEPTION_CODES = frozenset(
         "balance_reconciliation_failed",
         "ocr_evidence_missing",
         "low_ocr_confidence",
+        "layout_missing_amount",
+        "layout_missing_balance",
+        "layout_column_boundary_ambiguous",
+        "layout_row_bounds_overlap",
     }
 )
 
@@ -46,6 +50,11 @@ def evaluate_transaction_exceptions(
     previous_balance = _decimal(opening_balance)
 
     for row_index, row in enumerate(rows):
+        layout_codes = row.get("layout_exception_codes", ())
+        if isinstance(layout_codes, Sequence) and not isinstance(layout_codes, (str, bytes)):
+            for code in layout_codes:
+                if isinstance(code, str):
+                    exceptions.append(TransactionException(code, row_index, "layout"))
         row_opening_balance = _decimal(row.get("opening_balance")) if row_index == 0 else None
         reconciliation_balance = row_opening_balance if row_opening_balance is not None else previous_balance
         if row_index == 0 and reconciliation_balance is None:
