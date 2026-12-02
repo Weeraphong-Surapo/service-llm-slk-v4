@@ -200,3 +200,32 @@ def test_hybrid_marks_unreadable_or_invalid_vlm_output_for_review(vision_result,
 
     assert document.data.transactions[1].review_required is True
     assert expected_code in document.data.transactions[1].exception_codes
+
+
+def test_hybrid_propagates_first_opening_and_last_closing_summary_balances():
+    def page(number: int, blocks: list[tuple[str, float, float]]) -> PageResult:
+        text_blocks = [
+            TextBlock(
+                text=text,
+                confidence=0.99,
+                bounding_box=BoundingBox(points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]),
+            )
+            for text, x, y in blocks
+        ]
+        return PageResult(page_number=number, extracted_text="\n".join(block.text for block in text_blocks), text_blocks=text_blocks, bounding_boxes=[block.bounding_box for block in text_blocks], confidence=0.99)
+
+    first = page(1, [("ยอดยกมา", 337, 300), ("100.00", 861, 300), ("01-01-25", 190, 500), ("รับโอนเงิน", 340, 500), ("15.00", 650, 500), ("115.00", 850, 500)])
+    last = page(2, [("02-01-25", 190, 500), ("รับโอนเงิน", 340, 500), ("5.00", 650, 500), ("120.00", 850, 500), ("ยอดยกไป", 954, 700), ("120.00", 1408, 700)])
+
+    class Vision:
+        def extract_transaction_text(self, image_bytes: bytes):
+            raise AssertionError("numeric rows should not need VLM extraction")
+
+    document = extract_bank_statement_hybrid(
+        [first, last],
+        {1: Image.new("RGB", (1000, 800), "white"), 2: Image.new("RGB", (1000, 800), "white")},
+        Vision(),
+    )
+
+    assert (document.data.opening_balance, document.data.closing_balance) == (100.0, 120.0)
+    assert [transaction.exception_codes for transaction in document.data.transactions] == [[], []]

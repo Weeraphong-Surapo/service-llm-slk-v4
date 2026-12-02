@@ -163,3 +163,79 @@ def test_layout_parser_does_not_mix_same_y_rows_from_different_pages():
     document = extract_bank_statement_layout([page(1, "01-01-25", "100.00", "900.00"), page(2, "02-01-25", "200.00", "700.00")])
 
     assert [(tx.date, tx.debit, tx.balance) for tx in document.data.transactions] == [("01-01-25", 100.0, 900.0), ("02-01-25", 200.0, 700.0)]
+
+
+def test_layout_parser_extracts_kbank_summary_balances_with_textblock_provenance_and_evaluates_them():
+    def block(text: str, confidence: float, x: float, y: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)])
+        return TextBlock(text=text, confidence=confidence, bounding_box=box)
+
+    opening = block("ยอดยกมา", 0.91, 337, 300)
+    opening_value = block("100.00", 0.82, 861, 300)
+    closing = block("ยอดยกไป", 0.93, 954, 700)
+    closing_value = block("114.00", 0.84, 1408, 700)
+    blocks = [
+        opening,
+        opening_value,
+        block("01-01-25", 0.99, 190, 500),
+        block("รับโอนเงิน", 0.99, 340, 500),
+        block("15.00", 0.99, 650, 500),
+        block("115.00", 0.99, 850, 500),
+        closing,
+        closing_value,
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    document = extract_bank_statement_layout([page])
+
+    assert document.data.opening_balance == 100.0
+    assert document.data.closing_balance == 114.0
+    assert document.data.field_provenance["opening_balance"] == {
+        "source": "ocr",
+        "confidence": 0.82,
+        "evidence": "100.00",
+        "bbox": opening_value.bounding_box.model_dump(),
+    }
+    assert document.data.field_provenance["closing_balance"] == {
+        "source": "ocr",
+        "confidence": 0.84,
+        "evidence": "114.00",
+        "bbox": closing_value.bounding_box.model_dump(),
+    }
+    assert document.data.transactions[0].exception_codes == ["closing_balance_reconciliation_failed"]
+
+
+def test_layout_parser_leaves_summary_balances_unset_when_kbank_labels_are_absent():
+    def block(text: str, x: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=500), Point(x=x + 10, y=500), Point(x=x + 10, y=510), Point(x=x, y=510)])
+        return TextBlock(text=text, confidence=0.99, bounding_box=box)
+
+    blocks = [block("01-01-25", 190), block("รับโอนเงิน", 340), block("15.00", 650), block("115.00", 850)]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    document = extract_bank_statement_layout([page])
+
+    assert document.data.opening_balance is None
+    assert document.data.closing_balance is None
+    assert document.data.field_provenance == {}
+
+
+def test_layout_parser_uses_first_opening_and_last_closing_summary_across_pages():
+    def page(number: int, blocks: list[tuple[str, float, float]]) -> PageResult:
+        text_blocks = [
+            TextBlock(
+                text=text,
+                confidence=0.99,
+                bounding_box=BoundingBox(points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]),
+            )
+            for text, x, y in blocks
+        ]
+        return PageResult(page_number=number, extracted_text="\n".join(block.text for block in text_blocks), text_blocks=text_blocks, bounding_boxes=[block.bounding_box for block in text_blocks], confidence=0.99)
+
+    first = page(1, [("ยอดยกมา", 337, 300), ("100.00", 861, 300), ("01-01-25", 190, 500), ("รับโอนเงิน", 340, 500), ("15.00", 650, 500), ("115.00", 850, 500)])
+    last = page(2, [("02-01-25", 190, 500), ("รับโอนเงิน", 340, 500), ("5.00", 650, 500), ("120.00", 850, 500), ("ยอดยกไป", 954, 700), ("120.00", 1408, 700)])
+
+    document = extract_bank_statement_layout([first, last])
+
+    assert (document.data.opening_balance, document.data.closing_balance) == (100.0, 120.0)
+    assert [transaction.exception_codes for transaction in document.data.transactions] == [[], []]

@@ -46,6 +46,7 @@ class BankStatementData(BaseModel):
     period_end: str | None = None
     opening_balance: float | None = None
     closing_balance: float | None = None
+    field_provenance: dict[str, dict[str, Any]] = Field(default_factory=dict)
     transactions: list[BankTransaction] = Field(default_factory=list)
 
 
@@ -76,8 +77,9 @@ def _field_provenance(block: TextBlock) -> dict[str, Any]:
 
 
 def _apply_transaction_evaluation(
-    transactions: list[BankTransaction], *, ocr_confidence_thresholds: Mapping[str, float] | None = None
+    statement: BankStatementData, *, ocr_confidence_thresholds: Mapping[str, float] | None = None
 ) -> bool:
+    transactions = statement.transactions
     evaluation = evaluate_transaction_exceptions(
         [
             {
@@ -90,9 +92,10 @@ def _apply_transaction_evaluation(
             }
             for transaction in transactions
         ],
+        opening_balance=statement.opening_balance,
         ocr_confidence_thresholds=ocr_confidence_thresholds,
     )
-    accounting_evaluation = evaluate_statement_accounting(BankStatementData(transactions=transactions))
+    accounting_evaluation = evaluate_statement_accounting(statement)
     exceptions = [*evaluation.exceptions, *accounting_evaluation.exceptions]
     exceptions_by_row: dict[int, list[str]] = {index: [] for index in range(len(transactions))}
     for exception in exceptions:
@@ -127,6 +130,24 @@ def _header_value(lines: list[str], label: str) -> str | None:
             for candidate in lines[index + 1 : index + 4]:
                 if candidate.strip():
                     return candidate.strip()
+    return None
+
+
+def _summary_balance(
+    rows: list[tuple[TextBlock, float, float]], label: str
+) -> tuple[float, dict[str, Any]] | None:
+    """Return a balance only when one exact OCR value shares the summary row."""
+    for label_block, label_x, label_y in rows:
+        if label_block.text.strip() != label:
+            continue
+        candidates = [
+            block
+            for block, x, y in rows
+            if x > label_x and abs(y - label_y) < 30 and re.fullmatch(_AMOUNT, block.text.strip())
+        ]
+        if len(candidates) == 1:
+            value_block = candidates[0]
+            return _amount(value_block.text.strip()), _field_provenance(value_block)
     return None
 
 
@@ -194,17 +215,25 @@ def extract_bank_statement_layout(
             for page in pages
         ]
         first = next((document.data for document in documents if document.data.account_number or document.data.period_start), documents[0].data)
+        opening_document = next((document.data for document in documents if document.data.opening_balance is not None), None)
+        closing_document = next((document.data for document in reversed(documents) if document.data.closing_balance is not None), None)
         document = StatementDocument(
             data=BankStatementData(
                 account_number=first.account_number,
                 period_start=first.period_start,
                 period_end=first.period_end,
+                opening_balance=opening_document.opening_balance if opening_document else None,
+                closing_balance=closing_document.closing_balance if closing_document else None,
+                field_provenance={
+                    **(opening_document.field_provenance if opening_document else {}),
+                    **(closing_document.field_provenance if closing_document else {}),
+                },
                 transactions=[transaction for document in documents for transaction in document.data.transactions],
             ),
             warnings=[warning for document in documents for warning in document.warnings],
         )
         if evaluate and _apply_transaction_evaluation(
-            document.data.transactions, ocr_confidence_thresholds=ocr_confidence_thresholds
+            document.data, ocr_confidence_thresholds=ocr_confidence_thresholds
         ):
             document.warnings.append("transaction_review_required")
         return document
@@ -224,6 +253,8 @@ def extract_bank_statement_layout(
     account = right_of("เลขที่บัญชี")
     period = right_of("รอบระหว่าง") or ""
     period_match = re.search(r"(\d{2}/\d{2}/\d{4})\s*-?\s*(\d{2}/\d{2}/\d{4})", period)
+    opening_summary = _summary_balance(rows, "ยอดยกมา")
+    closing_summary = _summary_balance(rows, "ยอดยกไป")
     starts = [
         (block, x, y, max(point.y for point in block.bounding_box.points))
         for block, x, y in rows
@@ -299,9 +330,24 @@ def extract_bank_statement_layout(
             field_provenance=field_provenance,
             evidence=evidence,
         ))
-    document = StatementDocument(data=BankStatementData(account_number=account, period_start=period_match.group(1) if period_match else None, period_end=period_match.group(2) if period_match else None, transactions=transactions), warnings=[] if transactions else ["no_statement_transactions_extracted"])
+    document = StatementDocument(
+        data=BankStatementData(
+            account_number=account,
+            period_start=period_match.group(1) if period_match else None,
+            period_end=period_match.group(2) if period_match else None,
+            opening_balance=opening_summary[0] if opening_summary else None,
+            closing_balance=closing_summary[0] if closing_summary else None,
+            field_provenance={
+                field: summary[1]
+                for field, summary in (("opening_balance", opening_summary), ("closing_balance", closing_summary))
+                if summary is not None
+            },
+            transactions=transactions,
+        ),
+        warnings=[] if transactions else ["no_statement_transactions_extracted"],
+    )
     if evaluate and _apply_transaction_evaluation(
-        document.data.transactions, ocr_confidence_thresholds=ocr_confidence_thresholds
+        document.data, ocr_confidence_thresholds=ocr_confidence_thresholds
     ):
         document.warnings.append("transaction_review_required")
     return document
@@ -381,23 +427,32 @@ def extract_bank_statement_hybrid(
             previous_balance = transaction.balance
             transactions.append(transaction)
 
+    opening_document = next((document.data for document in page_documents if document.data.opening_balance is not None), None)
+    closing_document = next((document.data for document in reversed(page_documents) if document.data.closing_balance is not None), None)
+    data = BankStatementData(
+        account_number=first.account_number,
+        period_start=first.period_start,
+        period_end=first.period_end,
+        opening_balance=opening_document.opening_balance if opening_document else None,
+        closing_balance=closing_document.closing_balance if closing_document else None,
+        field_provenance={
+            **(opening_document.field_provenance if opening_document else {}),
+            **(closing_document.field_provenance if closing_document else {}),
+        },
+        transactions=transactions,
+    )
     if not transactions and "no_statement_transactions_extracted" not in warnings:
         warnings.append("no_statement_transactions_extracted")
     else:
         reconciliation_started = time.perf_counter()
         review_required = _apply_transaction_evaluation(
-            transactions, ocr_confidence_thresholds=ocr_confidence_thresholds
+            data, ocr_confidence_thresholds=ocr_confidence_thresholds
         )
         if observability is not None:
             observability.add_stage_duration("reconciliation", time.perf_counter() - reconciliation_started)
         if review_required:
             warnings.append("transaction_review_required")
     return StatementDocument(
-        data=BankStatementData(
-            account_number=first.account_number,
-            period_start=first.period_start,
-            period_end=first.period_end,
-            transactions=transactions,
-        ),
+        data=data,
         warnings=warnings,
     )
