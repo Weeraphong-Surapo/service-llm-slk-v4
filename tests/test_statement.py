@@ -87,6 +87,47 @@ def test_layout_parser_uses_columns_when_balance_is_merged_with_channel():
     assert document.data.transactions[1].channel == "K PLUS SME"
 
 
+def test_layout_parser_preserves_exact_ocr_field_provenance():
+    def block(text: str, confidence: float, x: float, y: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)])
+        return TextBlock(text=text, confidence=confidence, bounding_box=box)
+
+    date = block("13-02-25", 0.91, 190, 564)
+    amount = block("369,685.00", 0.82, 658, 570)
+    balance = block("369,931.72K PLUS SME", 0.73, 833, 575)
+    blocks = [date, block("โอนเงิน", 0.64, 340, 566), amount, balance]
+    page = PageResult(
+        page_number=1,
+        extracted_text="\n".join(item.text for item in blocks),
+        text_blocks=blocks,
+        bounding_boxes=[item.bounding_box for item in blocks],
+        confidence=0.99,
+    )
+
+    transaction = extract_bank_statement_layout([page]).data.transactions[0]
+
+    assert transaction.field_provenance == {
+        "date": {
+            "source": "ocr",
+            "confidence": 0.91,
+            "evidence": "13-02-25",
+            "bbox": date.bounding_box.model_dump(),
+        },
+        "debit": {
+            "source": "ocr",
+            "confidence": 0.82,
+            "evidence": "369,685.00",
+            "bbox": amount.bounding_box.model_dump(),
+        },
+        "balance": {
+            "source": "ocr",
+            "confidence": 0.73,
+            "evidence": "369,931.72K PLUS SME",
+            "bbox": balance.bounding_box.model_dump(),
+        },
+    }
+
+
 def test_layout_parser_does_not_mix_same_y_rows_from_different_pages():
     def page(number: int, date: str, amount: str, balance: str) -> PageResult:
         def block(text: str, x: float) -> TextBlock:

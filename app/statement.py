@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import re
 from io import BytesIO
-from typing import Mapping, Protocol
+from typing import Any, Mapping, Protocol
 
 from PIL import Image
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
-from app.schemas import PageResult
+from app.schemas import PageResult, TextBlock
+from app.transaction_exceptions import BLOCKING_EXCEPTION_CODES, evaluate_transaction_exceptions
 from app.vlm import accept_transaction_row, crop_transaction_row
 
 _AMOUNT = r"[0-9][0-9,]*\.\d{2}"
@@ -26,6 +27,8 @@ class BankTransaction(BaseModel):
     channel: str | None = None
     teller_no: str | None = None
     review_required: bool = False
+    exception_codes: list[str] = Field(default_factory=list)
+    field_provenance: dict[str, dict[str, Any]] = Field(default_factory=dict)
     evidence: list[str] = Field(default_factory=list)
 
 
@@ -51,6 +54,41 @@ class TransactionRowCrop:
 
 def _amount(value: str) -> float:
     return float(value.replace(",", ""))
+
+
+def _field_provenance(block: TextBlock) -> dict[str, Any]:
+    return {
+        "source": "ocr",
+        "confidence": block.confidence,
+        "evidence": block.text,
+        "bbox": block.bounding_box.model_dump(),
+    }
+
+
+def _apply_transaction_evaluation(transactions: list[BankTransaction]) -> bool:
+    evaluation = evaluate_transaction_exceptions(
+        [
+            {
+                "date": transaction.date,
+                "debit": transaction.debit,
+                "credit": transaction.credit,
+                "balance": transaction.balance,
+                "provenance": transaction.field_provenance,
+            }
+            for transaction in transactions
+        ]
+    )
+    exceptions_by_row: dict[int, list[str]] = {index: [] for index in range(len(transactions))}
+    for exception in evaluation.exceptions:
+        exceptions_by_row[exception.row_index].append(exception.code)
+    for index, transaction in enumerate(transactions):
+        transaction.exception_codes = exceptions_by_row[index]
+        transaction.review_required = any(
+            exception.code in BLOCKING_EXCEPTION_CODES
+            for exception in evaluation.exceptions
+            if exception.row_index == index
+        )
+    return evaluation.review_required
 
 
 def transaction_row_crops(page: PageResult) -> list[TransactionRowCrop]:
@@ -123,12 +161,12 @@ def extract_bank_statement(pages: list[PageResult]) -> StatementDocument:
     )
 
 
-def extract_bank_statement_layout(pages: list[PageResult]) -> StatementDocument:
+def extract_bank_statement_layout(pages: list[PageResult], *, evaluate: bool = True) -> StatementDocument:
     """Extract KBank-style statement rows using OCR coordinates."""
     if len(pages) > 1:
-        documents = [extract_bank_statement_layout([page]) for page in pages]
+        documents = [extract_bank_statement_layout([page], evaluate=False) for page in pages]
         first = next((document.data for document in documents if document.data.account_number or document.data.period_start), documents[0].data)
-        return StatementDocument(
+        document = StatementDocument(
             data=BankStatementData(
                 account_number=first.account_number,
                 period_start=first.period_start,
@@ -137,46 +175,67 @@ def extract_bank_statement_layout(pages: list[PageResult]) -> StatementDocument:
             ),
             warnings=[warning for document in documents for warning in document.warnings],
         )
+        if evaluate and _apply_transaction_evaluation(document.data.transactions):
+            document.warnings.append("transaction_review_required")
+        return document
     rows = sorted(
         [
-            (block.text.strip(), min(point.x for point in block.bounding_box.points), min(point.y for point in block.bounding_box.points))
+            (block, min(point.x for point in block.bounding_box.points), min(point.y for point in block.bounding_box.points))
             for page in pages for block in page.text_blocks if block.text.strip()
         ],
         key=lambda item: (item[2], item[1]),
     )
     def right_of(label: str) -> str | None:
-        for text, x, y in rows:
-            if label in text:
+        for block, x, y in rows:
+            if label in block.text:
                 candidates = sorted((r for r in rows if r[1] > x and abs(r[2] - y) < 30), key=lambda r: r[1])
-                return candidates[-1][0] if candidates else None
+                return candidates[-1][0].text.strip() if candidates else None
         return None
     account = right_of("เลขที่บัญชี")
     period = right_of("รอบระหว่าง") or ""
     period_match = re.search(r"(\d{2}/\d{2}/\d{4})\s*-?\s*(\d{2}/\d{2}/\d{4})", period)
-    starts = [row for row in rows if row[1] < 260 and re.fullmatch(_DATE, row[0])]
+    starts = [row for row in rows if row[1] < 260 and re.fullmatch(_DATE, row[0].text.strip())]
     transactions: list[BankTransaction] = []
-    for index, (date, _, y) in enumerate(starts):
+    for index, (date_block, _, y) in enumerate(starts):
         end_y = starts[index + 1][2] - 1 if index + 1 < len(starts) else float("inf")
         cells = [row for row in rows if y - 8 <= row[2] < end_y]
-        evidence = [cell[0] for cell in cells]
-        amount_text = next((text for text, x, _ in cells if 560 <= x < 790 and re.search(_AMOUNT, text)), None)
-        balance_text = next((text for text, x, _ in cells if 790 <= x < 960 and re.search(_AMOUNT, text)), None)
-        if not amount_text or not balance_text:
+        evidence = [cell[0].text.strip() for cell in cells]
+        amount_block = next((block for block, x, _ in cells if 560 <= x < 790 and re.search(_AMOUNT, block.text)), None)
+        balance_block = next((block for block, x, _ in cells if 790 <= x < 960 and re.search(_AMOUNT, block.text)), None)
+        if amount_block is None or balance_block is None:
             continue
-        amount_match = re.search(_AMOUNT, amount_text)
-        balance_match = re.search(_AMOUNT, balance_text)
+        amount_match = re.search(_AMOUNT, amount_block.text)
+        balance_match = re.search(_AMOUNT, balance_block.text)
         if amount_match is None or balance_match is None:
             continue
         amount = _amount(amount_match.group(0))
         balance = _amount(balance_match.group(0))
-        time = next((text for text, x, _ in cells if 260 <= x < 330 and re.fullmatch(r"\d{2}:\d{2}", text)), None)
-        description = next((text for text, x, _ in cells if 330 <= x < 560), None)
-        channel = next((text for text, x, _ in cells if 790 <= x < 1110 and any(k in text for k in ("K PLUS", "K BIZ", "Internet"))), None)
+        time = next((block.text.strip() for block, x, _ in cells if 260 <= x < 330 and re.fullmatch(r"\d{2}:\d{2}", block.text.strip())), None)
+        description = next((block.text.strip() for block, x, _ in cells if 330 <= x < 560), None)
+        channel = next((block.text.strip() for block, x, _ in cells if 790 <= x < 1110 and any(k in block.text for k in ("K PLUS", "K BIZ", "Internet"))), None)
         if channel is not None:
             channel = re.sub(r"^[0-9,.]+", "", channel).strip()
         is_debit = description is not None and "รับโอน" not in description and ("โอน" in description or "ค่าธรรมเนียม" in description or "ภาษีหัก" in description)
-        transactions.append(BankTransaction(date=date, time=time, description=description, debit=amount if is_debit else None, credit=None if is_debit else amount, balance=balance, channel=channel, evidence=evidence))
-    return StatementDocument(data=BankStatementData(account_number=account, period_start=period_match.group(1) if period_match else None, period_end=period_match.group(2) if period_match else None, transactions=transactions), warnings=[] if transactions else ["no_statement_transactions_extracted"])
+        direction = "debit" if is_debit else "credit"
+        transactions.append(BankTransaction(
+            date=date_block.text.strip(),
+            time=time,
+            description=description,
+            debit=amount if is_debit else None,
+            credit=None if is_debit else amount,
+            balance=balance,
+            channel=channel,
+            field_provenance={
+                "date": _field_provenance(date_block),
+                direction: _field_provenance(amount_block),
+                "balance": _field_provenance(balance_block),
+            },
+            evidence=evidence,
+        ))
+    document = StatementDocument(data=BankStatementData(account_number=account, period_start=period_match.group(1) if period_match else None, period_end=period_match.group(2) if period_match else None, transactions=transactions), warnings=[] if transactions else ["no_statement_transactions_extracted"])
+    if evaluate and _apply_transaction_evaluation(document.data.transactions):
+        document.warnings.append("transaction_review_required")
+    return document
 
 
 class TransactionVisionExtractor(Protocol):
@@ -196,7 +255,7 @@ def extract_bank_statement_hybrid(
     vision_extractor: TransactionVisionExtractor,
 ) -> StatementDocument:
     """Merge coordinate-derived financial fields with per-page VLM row text."""
-    page_documents = [extract_bank_statement_layout([page]) for page in pages]
+    page_documents = [extract_bank_statement_layout([page], evaluate=False) for page in pages]
     first = next(
         (document.data for document in page_documents if document.data.account_number or document.data.period_start),
         BankStatementData(),
@@ -217,7 +276,6 @@ def extract_bank_statement_hybrid(
                 balance=transaction.balance,
                 vlm_json_valid=True,
             )
-            vlm_json_valid = False
             if not numeric_accepted and image is not None and index < len(crops):
                 try:
                     vlm_data = vision_extractor.extract_transaction_text(_row_png(image, crops[index]))
@@ -226,17 +284,15 @@ def extract_bank_statement_hybrid(
                     if all(value is None or isinstance(value, str) for value in (description, teller_no)):
                         transaction.description = description
                         transaction.teller_no = teller_no
-                        vlm_json_valid = True
                 except Exception:
                     pass
-            transaction.review_required = not numeric_accepted
-            if transaction.review_required and "transaction_review_required" not in warnings:
-                warnings.append("transaction_review_required")
             previous_balance = transaction.balance
             transactions.append(transaction)
 
     if not transactions and "no_statement_transactions_extracted" not in warnings:
         warnings.append("no_statement_transactions_extracted")
+    elif _apply_transaction_evaluation(transactions):
+        warnings.append("transaction_review_required")
     return StatementDocument(
         data=BankStatementData(
             account_number=first.account_number,

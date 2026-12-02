@@ -54,7 +54,8 @@ def test_hybrid_extraction_isolates_page_images_and_merges_vlm_text_with_ocr_amo
     assert [tx.description for tx in document.data.transactions] == ["โอนเงิน", "โอนเงิน"]
     assert vision.row_colours == []
     assert [tx.teller_no for tx in document.data.transactions] == [None, None]
-    assert [tx.review_required for tx in document.data.transactions] == [False, False]
+    assert [tx.review_required for tx in document.data.transactions] == [True, False]
+    assert [tx.exception_codes for tx in document.data.transactions] == [["opening_balance_unverifiable"], []]
 
 
 def test_hybrid_extraction_marks_transaction_for_review_when_reconciliation_fails():
@@ -74,8 +75,38 @@ def test_hybrid_extraction_marks_transaction_for_review_when_reconciliation_fail
 
     document = extract_bank_statement_hybrid([page], {1: Image.new("RGB", (1000, 800), "white")}, Vision())
 
-    assert [tx.review_required for tx in document.data.transactions] == [False, True]
+    assert [tx.review_required for tx in document.data.transactions] == [True, True]
     assert "transaction_review_required" in document.warnings
+
+
+def test_hybrid_assigns_evaluator_codes_after_collecting_all_rows():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)])
+        return TextBlock(text=text, confidence=0.99, bounding_box=box)
+
+    blocks = [
+        block("01-01-25", 190, 500), block("100.00", 650, 500), block("900.00", 850, 500),
+        block("02-01-25", 190, 550), block("200.00", 650, 550), block("800.00", 850, 550),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    class Vision:
+        def __init__(self):
+            self.calls = 0
+
+        def extract_transaction_text(self, image_bytes: bytes) -> dict[str, str | None]:
+            self.calls += 1
+            return {"description": "reviewed transfer", "teller_no": "T-001"}
+
+    vision = Vision()
+    document = extract_bank_statement_hybrid([page], {1: Image.new("RGB", (1000, 800), "white")}, vision)
+
+    assert vision.calls == 1
+    assert [transaction.exception_codes for transaction in document.data.transactions] == [
+        ["opening_balance_unverifiable"],
+        ["balance_reconciliation_failed"],
+    ]
+    assert [transaction.review_required for transaction in document.data.transactions] == [True, True]
 
 
 def test_hybrid_extraction_marks_transaction_for_review_when_vlm_fails():
@@ -92,4 +123,5 @@ def test_hybrid_extraction_marks_transaction_for_review_when_vlm_fails():
 
     document = extract_bank_statement_hybrid([page], {1: Image.new("RGB", (1000, 800), "white")}, FailingVision())
 
-    assert document.data.transactions[0].review_required is False
+    assert document.data.transactions[0].review_required is True
+    assert document.data.transactions[0].exception_codes == ["opening_balance_unverifiable"]
