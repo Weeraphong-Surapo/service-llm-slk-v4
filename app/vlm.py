@@ -13,6 +13,17 @@ def crop_transaction_row(image: Image.Image, y_start: float, y_end: float) -> Im
     return image.crop((0, top, image.width, max(top + 1, bottom)))
 
 
+def accept_transaction_row(
+    *, date: str | None, previous_balance: float | None, debit: float | None,
+    credit: float | None, balance: float | None, vlm_json_valid: bool,
+) -> bool:
+    if not vlm_json_valid or not date or balance is None:
+        return False
+    if previous_balance is None:
+        return True
+    return abs(previous_balance - (debit or 0) + (credit or 0) - balance) <= 0.01
+
+
 class LocalVisionExtractor:
     def __init__(self, base_url: str, model: str, timeout_seconds: int = 90):
         self.base_url = base_url.rstrip("/")
