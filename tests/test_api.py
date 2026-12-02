@@ -5,8 +5,17 @@ import io
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.main import app
-from app.schemas import BoundingBox, ModelInformation, PageResult, Point, TextBlock
+from app.main import _process_document, app
+from app.schemas import (
+    BoundingBox,
+    DocumentType,
+    ModelInformation,
+    PageResult,
+    Point,
+    ResponseSchema,
+    ResponseType,
+    TextBlock,
+)
 
 
 def _png() -> bytes:
@@ -127,3 +136,55 @@ def test_invalid_signature_is_rejected():
         )
         assert response.status_code == 422
         assert "signature" in response.json()["detail"]
+
+
+def test_bank_statement_processing_retains_image_for_hybrid_vlm_then_closes_it(monkeypatch, tmp_path):
+    class TrackableImage:
+        def __init__(self):
+            self.image = Image.new("RGB", (1000, 800), "white")
+            self.closed = False
+
+        def __getattr__(self, name):
+            return getattr(self.image, name)
+
+        def close(self):
+            self.closed = True
+            self.image.close()
+
+    def block(text: str, x: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=500), Point(x=x + 10, y=500), Point(x=x + 10, y=510), Point(x=x, y=510)])
+        return TextBlock(text=text, confidence=0.99, bounding_box=box)
+
+    blocks = [block("01-01-25", 190), block("โอนเงิน", 340), block("100.00", 650), block("900.00", 850)]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+    image = TrackableImage()
+    monkeypatch.setattr("app.main.iter_document_pages", lambda *args: iter([(1, image)]))
+
+    captured = {}
+
+    class Vision:
+        def __init__(self, base_url, model):
+            captured.update(base_url=base_url, model=model)
+
+        def extract_transaction_text(self, image_bytes):
+            return {"description": "VLM description", "teller_no": "T-001"}
+
+    monkeypatch.setattr("app.main.LocalVisionExtractor", Vision)
+    path = tmp_path / "statement.png"
+    path.write_bytes(b"temporary")
+
+    class StatementProvider(FakeProvider):
+        def recognize(self, ignored_image, page_number):
+            return page
+
+    result = _process_document(
+        StatementProvider(), path, "image", DocumentType.bank_statement, ResponseType.json,
+        ResponseSchema.bank_statement_v1, None,
+    )
+
+    transaction = result.structured_data.data["transactions"][0]
+    assert transaction["description"] == "VLM description"
+    assert transaction["teller_no"] == "T-001"
+    assert captured["model"] == "qwen2.5vl:7b"
+    assert image.closed
+    assert not path.exists()

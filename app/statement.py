@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import re
+from io import BytesIO
+from typing import Mapping, Protocol
+
+from PIL import Image
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
 from app.schemas import PageResult
+from app.vlm import accept_transaction_row, crop_transaction_row
 
 _AMOUNT = r"[0-9][0-9,]*\.\d{2}"
 _DATE = r"\d{2}-\d{2}-\d{2}"
@@ -19,6 +24,8 @@ class BankTransaction(BaseModel):
     credit: float | None = None
     balance: float | None = None
     channel: str | None = None
+    teller_no: str | None = None
+    review_required: bool = False
     evidence: list[str] = Field(default_factory=list)
 
 
@@ -170,3 +177,71 @@ def extract_bank_statement_layout(pages: list[PageResult]) -> StatementDocument:
         is_debit = description is not None and "รับโอน" not in description and ("โอน" in description or "ค่าธรรมเนียม" in description or "ภาษีหัก" in description)
         transactions.append(BankTransaction(date=date, time=time, description=description, debit=amount if is_debit else None, credit=None if is_debit else amount, balance=balance, channel=channel, evidence=evidence))
     return StatementDocument(data=BankStatementData(account_number=account, period_start=period_match.group(1) if period_match else None, period_end=period_match.group(2) if period_match else None, transactions=transactions), warnings=[] if transactions else ["no_statement_transactions_extracted"])
+
+
+class TransactionVisionExtractor(Protocol):
+    def extract_transaction_text(self, image_bytes: bytes) -> dict[str, str | None]: ...
+
+
+def _row_png(image: Image.Image, crop: TransactionRowCrop) -> bytes:
+    with crop_transaction_row(image, crop.y_start, crop.y_end) as row_image:
+        output = BytesIO()
+        row_image.save(output, format="PNG")
+        return output.getvalue()
+
+
+def extract_bank_statement_hybrid(
+    pages: list[PageResult],
+    page_images: Mapping[int, Image.Image],
+    vision_extractor: TransactionVisionExtractor,
+) -> StatementDocument:
+    """Merge coordinate-derived financial fields with per-page VLM row text."""
+    page_documents = [extract_bank_statement_layout([page]) for page in pages]
+    first = next(
+        (document.data for document in page_documents if document.data.account_number or document.data.period_start),
+        BankStatementData(),
+    )
+    transactions: list[BankTransaction] = []
+    warnings = [warning for document in page_documents for warning in document.warnings]
+    previous_balance: float | None = None
+
+    for page, document in zip(pages, page_documents):
+        image = page_images.get(page.page_number)
+        crops = transaction_row_crops(page)
+        for index, transaction in enumerate(document.data.transactions):
+            vlm_json_valid = False
+            if image is not None and index < len(crops):
+                try:
+                    vlm_data = vision_extractor.extract_transaction_text(_row_png(image, crops[index]))
+                    description = vlm_data.get("description")
+                    teller_no = vlm_data.get("teller_no")
+                    if all(value is None or isinstance(value, str) for value in (description, teller_no)):
+                        transaction.description = description
+                        transaction.teller_no = teller_no
+                        vlm_json_valid = True
+                except Exception:
+                    pass
+            transaction.review_required = not accept_transaction_row(
+                date=transaction.date,
+                previous_balance=previous_balance,
+                debit=transaction.debit,
+                credit=transaction.credit,
+                balance=transaction.balance,
+                vlm_json_valid=vlm_json_valid,
+            )
+            if transaction.review_required and "transaction_review_required" not in warnings:
+                warnings.append("transaction_review_required")
+            previous_balance = transaction.balance
+            transactions.append(transaction)
+
+    if not transactions and "no_statement_transactions_extracted" not in warnings:
+        warnings.append("no_statement_transactions_extracted")
+    return StatementDocument(
+        data=BankStatementData(
+            account_number=first.account_number,
+            period_start=first.period_start,
+            period_end=first.period_end,
+            transactions=transactions,
+        ),
+        warnings=warnings,
+    )

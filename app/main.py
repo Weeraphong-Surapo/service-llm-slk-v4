@@ -24,7 +24,8 @@ from app.llm import (
     prepare_llm_ocr_context,
     preserve_rule_evidence,
 )
-from app.statement import extract_bank_statement_layout
+from app.statement import extract_bank_statement_hybrid
+from app.vlm import LocalVisionExtractor
 from app.schemas import (
     DocumentResult,
     DocumentType,
@@ -116,12 +117,21 @@ def _process_document(
 ) -> DocumentResult:
     started = time.perf_counter()
     pages = []
+    statement_images = {}
     try:
         for page_number, image in iter_document_pages(path, kind, settings):
-            try:
-                pages.append(provider.recognize(image, page_number))
-            finally:
-                image.close()
+            if response_schema == ResponseSchema.bank_statement_v1:
+                try:
+                    pages.append(provider.recognize(image, page_number))
+                    statement_images[page_number] = image
+                except Exception:
+                    image.close()
+                    raise
+            else:
+                try:
+                    pages.append(provider.recognize(image, page_number))
+                finally:
+                    image.close()
     finally:
         path.unlink(missing_ok=True)
     warnings = sorted({warning for page in pages for warning in page.warnings})
@@ -171,7 +181,15 @@ def _process_document(
             )
         )
     elif response_schema == ResponseSchema.bank_statement_v1:
-        statement = extract_bank_statement_layout(pages)
+        try:
+            statement = extract_bank_statement_hybrid(
+                pages,
+                statement_images,
+                LocalVisionExtractor(settings.vlm_base_url, "qwen2.5vl:7b"),
+            )
+        finally:
+            for image in statement_images.values():
+                image.close()
         structured_data = StructuredDocument(
             document_type=document_type,
             extraction_status="completed" if statement.data.transactions else "partial",

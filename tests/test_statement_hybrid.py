@@ -1,4 +1,8 @@
-from app.statement import transaction_row_crops
+from io import BytesIO
+
+from PIL import Image
+
+from app.statement import extract_bank_statement_hybrid, transaction_row_crops
 from app.schemas import BoundingBox, PageResult, Point, TextBlock
 
 
@@ -17,3 +21,76 @@ def test_transaction_row_crops_keep_rows_separate():
 
     assert len(rows) == 2
     assert rows[0].y_start < rows[0].y_end <= rows[1].y_start
+
+
+def test_hybrid_extraction_isolates_page_images_and_merges_vlm_text_with_ocr_amounts():
+    def page(number: int, date: str, amount: str, balance: str) -> PageResult:
+        def block(text: str, x: float) -> TextBlock:
+            box = BoundingBox(points=[Point(x=x, y=500), Point(x=x + 10, y=500), Point(x=x + 10, y=510), Point(x=x, y=510)])
+            return TextBlock(text=text, confidence=0.99, bounding_box=box)
+        blocks = [block(date, 190), block("09:00", 280), block("โอนเงิน", 340), block(amount, 650), block(balance, 850)]
+        return PageResult(page_number=number, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    class Vision:
+        def __init__(self):
+            self.row_colours = []
+
+        def extract_transaction_text(self, image_bytes: bytes):
+            with Image.open(BytesIO(image_bytes)) as row:
+                self.row_colours.append(row.getpixel((0, 0)))
+            return {
+                "description": "first page transfer" if len(self.row_colours) == 1 else "second page transfer",
+                "teller_no": "T-001" if len(self.row_colours) == 1 else "T-002",
+            }
+
+    vision = Vision()
+    document = extract_bank_statement_hybrid(
+        [page(1, "01-01-25", "100.00", "900.00"), page(2, "02-01-25", "200.00", "700.00")],
+        {1: Image.new("RGB", (1000, 800), "red"), 2: Image.new("RGB", (1000, 800), "blue")},
+        vision,
+    )
+
+    assert [(tx.date, tx.debit, tx.balance) for tx in document.data.transactions] == [("01-01-25", 100.0, 900.0), ("02-01-25", 200.0, 700.0)]
+    assert [tx.description for tx in document.data.transactions] == ["first page transfer", "second page transfer"]
+    assert [tx.teller_no for tx in document.data.transactions] == ["T-001", "T-002"]
+    assert [tx.review_required for tx in document.data.transactions] == [False, False]
+    assert vision.row_colours == [(255, 0, 0), (0, 0, 255)]
+
+
+def test_hybrid_extraction_marks_transaction_for_review_when_reconciliation_fails():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)])
+        return TextBlock(text=text, confidence=0.99, bounding_box=box)
+
+    blocks = [
+        block("01-01-25", 190, 500), block("100.00", 650, 500), block("900.00", 850, 500),
+        block("02-01-25", 190, 550), block("200.00", 650, 550), block("800.00", 850, 550),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    class Vision:
+        def extract_transaction_text(self, image_bytes: bytes):
+            return {"description": "โอนเงิน", "teller_no": "T-001"}
+
+    document = extract_bank_statement_hybrid([page], {1: Image.new("RGB", (1000, 800), "white")}, Vision())
+
+    assert [tx.review_required for tx in document.data.transactions] == [False, True]
+    assert "transaction_review_required" in document.warnings
+
+
+def test_hybrid_extraction_marks_transaction_for_review_when_vlm_fails():
+    def block(text: str, x: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=500), Point(x=x + 10, y=500), Point(x=x + 10, y=510), Point(x=x, y=510)])
+        return TextBlock(text=text, confidence=0.99, bounding_box=box)
+
+    blocks = [block("01-01-25", 190), block("โอนเงิน", 340), block("100.00", 650), block("900.00", 850)]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    class FailingVision:
+        def extract_transaction_text(self, image_bytes: bytes):
+            raise RuntimeError("local VLM unavailable")
+
+    document = extract_bank_statement_hybrid([page], {1: Image.new("RGB", (1000, 800), "white")}, FailingVision())
+
+    assert document.data.transactions[0].review_required is True
+    assert "transaction_review_required" in document.warnings

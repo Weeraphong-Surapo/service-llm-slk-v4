@@ -31,6 +31,7 @@ class Settings:
     llm_model: str = os.getenv("LLM_MODEL", "qwen2.5:7b")
     llm_api_key: str | None = os.getenv("LLM_API_KEY") or None
     llm_timeout_seconds: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "30"))
+    vlm_base_url: str = os.getenv("VLM_BASE_URL", "http://ollama:11434")
 
     def validate(self) -> None:
         if self.inference_concurrency < 1:

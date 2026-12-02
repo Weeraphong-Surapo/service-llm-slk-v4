@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import urllib.request
 
 from PIL import Image
@@ -9,7 +10,7 @@ from PIL import Image
 
 def crop_transaction_row(image: Image.Image, y_start: float, y_end: float) -> Image.Image:
     top = max(0, round(y_start))
-    bottom = min(image.height, round(y_end))
+    bottom = image.height if math.isinf(y_end) else min(image.height, round(y_end))
     return image.crop((0, top, image.width, max(top + 1, bottom)))
 
 
