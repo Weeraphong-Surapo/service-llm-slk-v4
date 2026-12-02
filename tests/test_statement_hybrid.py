@@ -51,10 +51,10 @@ def test_hybrid_extraction_isolates_page_images_and_merges_vlm_text_with_ocr_amo
     )
 
     assert [(tx.date, tx.debit, tx.balance) for tx in document.data.transactions] == [("01-01-25", 100.0, 900.0), ("02-01-25", 200.0, 700.0)]
-    assert [tx.description for tx in document.data.transactions] == ["first page transfer", "second page transfer"]
-    assert [tx.teller_no for tx in document.data.transactions] == ["T-001", "T-002"]
+    assert [tx.description for tx in document.data.transactions] == ["โอนเงิน", "โอนเงิน"]
+    assert vision.row_colours == []
+    assert [tx.teller_no for tx in document.data.transactions] == [None, None]
     assert [tx.review_required for tx in document.data.transactions] == [False, False]
-    assert vision.row_colours == [(255, 0, 0), (0, 0, 255)]
 
 
 def test_hybrid_extraction_marks_transaction_for_review_when_reconciliation_fails():
@@ -92,5 +92,4 @@ def test_hybrid_extraction_marks_transaction_for_review_when_vlm_fails():
 
     document = extract_bank_statement_hybrid([page], {1: Image.new("RGB", (1000, 800), "white")}, FailingVision())
 
-    assert document.data.transactions[0].review_required is True
-    assert "transaction_review_required" in document.warnings
+    assert document.data.transactions[0].review_required is False

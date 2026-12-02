@@ -209,8 +209,16 @@ def extract_bank_statement_hybrid(
         image = page_images.get(page.page_number)
         crops = transaction_row_crops(page)
         for index, transaction in enumerate(document.data.transactions):
+            numeric_accepted = accept_transaction_row(
+                date=transaction.date,
+                previous_balance=previous_balance,
+                debit=transaction.debit,
+                credit=transaction.credit,
+                balance=transaction.balance,
+                vlm_json_valid=True,
+            )
             vlm_json_valid = False
-            if image is not None and index < len(crops):
+            if not numeric_accepted and image is not None and index < len(crops):
                 try:
                     vlm_data = vision_extractor.extract_transaction_text(_row_png(image, crops[index]))
                     description = vlm_data.get("description")
@@ -221,14 +229,7 @@ def extract_bank_statement_hybrid(
                         vlm_json_valid = True
                 except Exception:
                     pass
-            transaction.review_required = not accept_transaction_row(
-                date=transaction.date,
-                previous_balance=previous_balance,
-                debit=transaction.debit,
-                credit=transaction.credit,
-                balance=transaction.balance,
-                vlm_json_valid=vlm_json_valid,
-            )
+            transaction.review_required = not numeric_accepted
             if transaction.review_required and "transaction_review_required" not in warnings:
                 warnings.append("transaction_review_required")
             previous_balance = transaction.balance
