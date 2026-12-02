@@ -99,6 +99,18 @@ def extract_bank_statement(pages: list[PageResult]) -> StatementDocument:
 
 def extract_bank_statement_layout(pages: list[PageResult]) -> StatementDocument:
     """Extract KBank-style statement rows using OCR coordinates."""
+    if len(pages) > 1:
+        documents = [extract_bank_statement_layout([page]) for page in pages]
+        first = next((document.data for document in documents if document.data.account_number or document.data.period_start), documents[0].data)
+        return StatementDocument(
+            data=BankStatementData(
+                account_number=first.account_number,
+                period_start=first.period_start,
+                period_end=first.period_end,
+                transactions=[transaction for document in documents for transaction in document.data.transactions],
+            ),
+            warnings=[warning for document in documents for warning in document.warnings],
+        )
     rows = sorted(
         [
             (block.text.strip(), min(point.x for point in block.bounding_box.points), min(point.y for point in block.bounding_box.points))

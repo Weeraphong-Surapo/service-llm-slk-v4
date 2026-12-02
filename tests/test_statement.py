@@ -85,3 +85,16 @@ def test_layout_parser_uses_columns_when_balance_is_merged_with_channel():
     assert document.data.transactions[1].debit == 369685.0
     assert document.data.transactions[1].balance == 246.72
     assert document.data.transactions[1].channel == "K PLUS SME"
+
+
+def test_layout_parser_does_not_mix_same_y_rows_from_different_pages():
+    def page(number: int, date: str, amount: str, balance: str) -> PageResult:
+        def block(text: str, x: float) -> TextBlock:
+            box = BoundingBox(points=[Point(x=x, y=500), Point(x=x + 10, y=500), Point(x=x + 10, y=510), Point(x=x, y=510)])
+            return TextBlock(text=text, confidence=0.99, bounding_box=box)
+        blocks = [block(date, 190), block("09:00", 280), block("โอนเงิน", 340), block(amount, 650), block(balance, 850)]
+        return PageResult(page_number=number, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    document = extract_bank_statement_layout([page(1, "01-01-25", "100.00", "900.00"), page(2, "02-01-25", "200.00", "700.00")])
+
+    assert [(tx.date, tx.debit, tx.balance) for tx in document.data.transactions] == [("01-01-25", 100.0, 900.0), ("02-01-25", 200.0, 700.0)]
