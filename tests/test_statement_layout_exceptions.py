@@ -283,3 +283,52 @@ def test_bbl_profile_marks_a_proven_balance_reconciliation_failure_for_review():
     assert transaction.exception_codes == ["balance_reconciliation_failed", "opening_balance_reconciliation_failed"]
     assert transaction.review_required is True
     assert document.warnings == ["transaction_review_required"]
+
+
+def test_ktb_profile_extracts_account_opening_balance_and_coordinate_columns_with_provenance():
+    document = extract_bank_statement_layout(
+        [
+            _page(
+                [
+                    _block("Krungthai", 198, 93),
+                    _block("169-0-04045-9", 1245, 203),
+                    _block("ยอดยกมา", 351, 702),
+                    _block("5,978.12", 1182, 702),
+                    _block("07/01/2568", 21, 740),
+                    _block("PBSDT", 133, 740),
+                    _block("TR fr 1690140305", 292, 740),
+                    _block("CHQ001", 514, 740),
+                    _block("13,375.36", 738, 740),
+                    _block("0.00", 1020, 740),
+                    _block("19,353.48", 1169, 740),
+                    _block("183", 1293, 740),
+                    _block("ITBANK", 1361, 740),
+                    _block("07/01/2568", 21, 770),
+                    _block("PBSWT", 133, 770),
+                    _block("TR to 1690047291", 292, 770),
+                    _block("18,353.48", 738, 770),
+                    _block("0.00", 1020, 770),
+                    _block("1,000.00", 1169, 770),
+                    _block("183", 1293, 770),
+                    _block("ITBANK", 1361, 770),
+                ]
+            )
+        ]
+    )
+
+    first, second = document.data.transactions
+    assert document.data.bank.code == "KTB"
+    assert document.data.account_number == "169-0-04045-9"
+    assert document.data.opening_balance == 5978.12
+    assert (first.date, first.teller_no, first.description, first.credit, first.balance) == (
+        "07/01/2568", "PBSDT", "TR fr 1690140305", 13375.36, 19353.48
+    )
+    assert (second.date, second.teller_no, second.description, second.debit, second.balance) == (
+        "07/01/2568", "PBSWT", "TR to 1690047291", 18353.48, 1000.0
+    )
+    assert (first.channel, first.cheque_no) == ("ITBANK", "CHQ001")
+    assert set(document.data.field_provenance) == {"account_number", "opening_balance"}
+    assert set(first.field_provenance) == {"date", "teller_no", "description", "cheque_no", "credit", "balance", "channel"}
+    assert first.exception_codes == []
+    assert second.exception_codes == []
+    assert document.warnings == []

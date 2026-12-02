@@ -78,3 +78,15 @@ def test_hybrid_response_carries_bank_metadata_from_the_first_matching_header_bl
     assert document.data.bank.source == "ocr"
     assert document.data.bank.evidence == "ธนาคารกสิกรไทย"
     assert document.data.bank.bounding_box == header_block.bounding_box
+
+
+@pytest.mark.parametrize("header", ["Krungthai", "กรงไทย"])
+def test_ktb_aliases_identify_the_header_ocr_block(header):
+    header_block = _block(header, 0.81, x=198, y=93)
+
+    document = extract_bank_statement_layout([_page(header_block)])
+
+    assert document.data.bank.code == "KTB"
+    assert document.data.bank.name == "Krungthai Bank"
+    assert document.data.bank.evidence == header
+    assert document.data.bank.bounding_box == header_block.bounding_box
