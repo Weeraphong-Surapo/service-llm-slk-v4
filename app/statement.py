@@ -65,7 +65,9 @@ def _field_provenance(block: TextBlock) -> dict[str, Any]:
     }
 
 
-def _apply_transaction_evaluation(transactions: list[BankTransaction]) -> bool:
+def _apply_transaction_evaluation(
+    transactions: list[BankTransaction], *, ocr_confidence_thresholds: Mapping[str, float] | None = None
+) -> bool:
     evaluation = evaluate_transaction_exceptions(
         [
             {
@@ -76,7 +78,8 @@ def _apply_transaction_evaluation(transactions: list[BankTransaction]) -> bool:
                 "provenance": transaction.field_provenance,
             }
             for transaction in transactions
-        ]
+        ],
+        ocr_confidence_thresholds=ocr_confidence_thresholds,
     )
     exceptions_by_row: dict[int, list[str]] = {index: [] for index in range(len(transactions))}
     for exception in evaluation.exceptions:
@@ -161,10 +164,20 @@ def extract_bank_statement(pages: list[PageResult]) -> StatementDocument:
     )
 
 
-def extract_bank_statement_layout(pages: list[PageResult], *, evaluate: bool = True) -> StatementDocument:
+def extract_bank_statement_layout(
+    pages: list[PageResult],
+    *,
+    evaluate: bool = True,
+    ocr_confidence_thresholds: Mapping[str, float] | None = None,
+) -> StatementDocument:
     """Extract KBank-style statement rows using OCR coordinates."""
     if len(pages) > 1:
-        documents = [extract_bank_statement_layout([page], evaluate=False) for page in pages]
+        documents = [
+            extract_bank_statement_layout(
+                [page], evaluate=False, ocr_confidence_thresholds=ocr_confidence_thresholds
+            )
+            for page in pages
+        ]
         first = next((document.data for document in documents if document.data.account_number or document.data.period_start), documents[0].data)
         document = StatementDocument(
             data=BankStatementData(
@@ -175,7 +188,9 @@ def extract_bank_statement_layout(pages: list[PageResult], *, evaluate: bool = T
             ),
             warnings=[warning for document in documents for warning in document.warnings],
         )
-        if evaluate and _apply_transaction_evaluation(document.data.transactions):
+        if evaluate and _apply_transaction_evaluation(
+            document.data.transactions, ocr_confidence_thresholds=ocr_confidence_thresholds
+        ):
             document.warnings.append("transaction_review_required")
         return document
     rows = sorted(
@@ -233,7 +248,9 @@ def extract_bank_statement_layout(pages: list[PageResult], *, evaluate: bool = T
             evidence=evidence,
         ))
     document = StatementDocument(data=BankStatementData(account_number=account, period_start=period_match.group(1) if period_match else None, period_end=period_match.group(2) if period_match else None, transactions=transactions), warnings=[] if transactions else ["no_statement_transactions_extracted"])
-    if evaluate and _apply_transaction_evaluation(document.data.transactions):
+    if evaluate and _apply_transaction_evaluation(
+        document.data.transactions, ocr_confidence_thresholds=ocr_confidence_thresholds
+    ):
         document.warnings.append("transaction_review_required")
     return document
 
@@ -253,9 +270,16 @@ def extract_bank_statement_hybrid(
     pages: list[PageResult],
     page_images: Mapping[int, Image.Image],
     vision_extractor: TransactionVisionExtractor,
+    *,
+    ocr_confidence_thresholds: Mapping[str, float] | None = None,
 ) -> StatementDocument:
     """Merge coordinate-derived financial fields with per-page VLM row text."""
-    page_documents = [extract_bank_statement_layout([page], evaluate=False) for page in pages]
+    page_documents = [
+        extract_bank_statement_layout(
+            [page], evaluate=False, ocr_confidence_thresholds=ocr_confidence_thresholds
+        )
+        for page in pages
+    ]
     first = next(
         (document.data for document in page_documents if document.data.account_number or document.data.period_start),
         BankStatementData(),
@@ -291,7 +315,9 @@ def extract_bank_statement_hybrid(
 
     if not transactions and "no_statement_transactions_extracted" not in warnings:
         warnings.append("no_statement_transactions_extracted")
-    elif _apply_transaction_evaluation(transactions):
+    elif _apply_transaction_evaluation(
+        transactions, ocr_confidence_thresholds=ocr_confidence_thresholds
+    ):
         warnings.append("transaction_review_required")
     return StatementDocument(
         data=BankStatementData(

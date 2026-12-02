@@ -186,6 +186,7 @@ def _process_document(
                 pages,
                 statement_images,
                 LocalVisionExtractor(settings.vlm_base_url, "qwen2.5vl:7b"),
+                ocr_confidence_thresholds=settings.statement_ocr_field_confidence_thresholds,
             )
         finally:
             for image in statement_images.values():

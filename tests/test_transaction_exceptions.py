@@ -124,3 +124,51 @@ def test_reconciliation_uses_decimal_minor_units_and_the_configured_blocking_set
         ("balance_reconciliation_failed", "balance")
     ]
     assert result.review_required is False
+
+
+def test_low_ocr_confidence_uses_each_field_threshold_and_requires_ocr_provenance():
+    result = evaluate_transaction_exceptions(
+        [
+            {
+                "date": "01-01-25",
+                "debit": "10.00",
+                "balance": "90.00",
+                "provenance": {
+                    "date": {"source": "ocr", "evidence": "01-01-25", "confidence": 0.89},
+                    "debit": {"source": "ocr", "evidence": "10.00", "confidence": 0.90},
+                    "balance": {"source": "ocr", "evidence": "90.00", "confidence": 0.79},
+                },
+            }
+        ],
+        opening_balance="100.00",
+        ocr_confidence_thresholds={"date": 0.90, "debit": 0.90, "credit": 0.90, "balance": 0.80},
+    )
+
+    assert [(exception.code, exception.field) for exception in result.exceptions] == [
+        ("low_ocr_confidence", "date"),
+        ("low_ocr_confidence", "balance"),
+    ]
+    assert result.review_required is True
+
+
+def test_low_ocr_confidence_ignores_missing_confidence_and_non_ocr_provenance():
+    result = evaluate_transaction_exceptions(
+        [
+            {
+                "date": "01-01-25",
+                "debit": "10.00",
+                "balance": "90.00",
+                "provenance": {
+                    "date": {"source": "ocr", "evidence": "01-01-25"},
+                    "debit": {"source": "llm", "evidence": "10.00", "confidence": 0.01},
+                    "balance": {"source": "ocr", "evidence": "90.00", "confidence": 0.95},
+                },
+            }
+        ],
+        opening_balance="100.00",
+        ocr_confidence_thresholds={"date": 0.90, "debit": 0.90, "credit": 0.90, "balance": 0.90},
+    )
+
+    assert [(exception.code, exception.field) for exception in result.exceptions] == [
+        ("ocr_evidence_missing", "debit"),
+    ]

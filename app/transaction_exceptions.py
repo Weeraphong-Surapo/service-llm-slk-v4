@@ -17,6 +17,7 @@ BLOCKING_EXCEPTION_CODES = frozenset(
         "opening_balance_unverifiable",
         "balance_reconciliation_failed",
         "ocr_evidence_missing",
+        "low_ocr_confidence",
     }
 )
 
@@ -39,6 +40,7 @@ def evaluate_transaction_exceptions(
     *,
     opening_balance: Decimal | int | float | str | None = None,
     blocking_codes: frozenset[str] = BLOCKING_EXCEPTION_CODES,
+    ocr_confidence_thresholds: Mapping[str, float] | None = None,
 ) -> TransactionEvaluation:
     exceptions: list[TransactionException] = []
     previous_balance = _decimal(opening_balance)
@@ -48,7 +50,7 @@ def evaluate_transaction_exceptions(
         reconciliation_balance = row_opening_balance if row_opening_balance is not None else previous_balance
         if row_index == 0 and reconciliation_balance is None:
             exceptions.append(TransactionException("opening_balance_unverifiable", row_index, "opening_balance"))
-        _evaluate_row(row, row_index, exceptions, reconciliation_balance)
+        _evaluate_row(row, row_index, exceptions, reconciliation_balance, ocr_confidence_thresholds)
         balance = _decimal(row.get("balance"))
         if balance is not None:
             previous_balance = balance
@@ -64,6 +66,7 @@ def _evaluate_row(
     row_index: int,
     exceptions: list[TransactionException],
     previous_balance: Decimal | None,
+    ocr_confidence_thresholds: Mapping[str, float] | None,
 ) -> None:
     date = row.get("date")
     balance = _decimal(row.get("balance"))
@@ -84,6 +87,8 @@ def _evaluate_row(
     for field in ("date", "balance", "debit" if debit is not None else "credit"):
         if row.get(field) is not None and not _has_ocr_evidence(row, field):
             exceptions.append(TransactionException("ocr_evidence_missing", row_index, field))
+        elif _has_low_ocr_confidence(row, field, ocr_confidence_thresholds):
+            exceptions.append(TransactionException("low_ocr_confidence", row_index, field))
 
     if (
         previous_balance is not None
@@ -128,4 +133,26 @@ def _has_ocr_evidence(row: Mapping[str, Any], field: str) -> bool:
         isinstance(field_provenance, Mapping)
         and field_provenance.get("source") == "ocr"
         and bool(field_provenance.get("evidence"))
+    )
+
+
+def _has_low_ocr_confidence(
+    row: Mapping[str, Any],
+    field: str,
+    ocr_confidence_thresholds: Mapping[str, float] | None,
+) -> bool:
+    if ocr_confidence_thresholds is None:
+        return False
+    threshold = ocr_confidence_thresholds.get(field)
+    provenance = row.get("provenance")
+    if threshold is None or not isinstance(provenance, Mapping):
+        return False
+    field_provenance = provenance.get(field)
+    if not isinstance(field_provenance, Mapping) or field_provenance.get("source") != "ocr":
+        return False
+    confidence = field_provenance.get("confidence")
+    return (
+        isinstance(confidence, (int, float))
+        and not isinstance(confidence, bool)
+        and confidence < threshold
     )

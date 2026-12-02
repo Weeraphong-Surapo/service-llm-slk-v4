@@ -128,6 +128,30 @@ def test_layout_parser_preserves_exact_ocr_field_provenance():
     }
 
 
+def test_layout_parser_marks_low_confidence_ocr_field_for_review():
+    def block(text: str, confidence: float, x: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=500), Point(x=x + 10, y=500), Point(x=x + 10, y=510), Point(x=x, y=510)])
+        return TextBlock(text=text, confidence=confidence, bounding_box=box)
+
+    blocks = [
+        block("01-01-25", 0.99, 190),
+        block("โอนเงิน", 0.99, 340),
+        block("100.00", 0.99, 650),
+        block("900.00", 0.79, 850),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    document = extract_bank_statement_layout(
+        [page],
+        ocr_confidence_thresholds={"date": 0.80, "debit": 0.80, "credit": 0.80, "balance": 0.80},
+    )
+
+    transaction = document.data.transactions[0]
+    assert transaction.exception_codes == ["opening_balance_unverifiable", "low_ocr_confidence"]
+    assert transaction.review_required is True
+    assert document.warnings == ["transaction_review_required"]
+
+
 def test_layout_parser_does_not_mix_same_y_rows_from_different_pages():
     def page(number: int, date: str, amount: str, balance: str) -> PageResult:
         def block(text: str, x: float) -> TextBlock:
