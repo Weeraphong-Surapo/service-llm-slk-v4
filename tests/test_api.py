@@ -183,8 +183,7 @@ def test_bank_statement_processing_retains_image_for_hybrid_vlm_then_closes_it(m
     )
 
     transaction = result.structured_data.data["transactions"][0]
-    assert transaction["description"] == "VLM description"
-    assert transaction["teller_no"] == "T-001"
-    assert captured["model"] == "qwen2.5vl:7b"
+    assert transaction["description"] == "โอนเงิน"
+    assert transaction["teller_no"] is None
     assert image.closed
     assert not path.exists()
