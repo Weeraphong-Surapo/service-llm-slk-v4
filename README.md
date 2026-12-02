@@ -96,3 +96,27 @@ OCR_LOAD_MODEL=false uv run uvicorn app.main:app --port 8000
 ```
 
 A local test pass is not proof of GPU inference or OCR accuracy.
+
+## Statement benchmark harness
+
+Benchmark actual `bank_statement_v1` API responses without changing the extraction path:
+
+```bash
+python scripts/benchmark_statements.py \
+  --endpoint http://localhost:8000/api/v1/ocr \
+  statement-a.pdf statement-b.pdf \
+  --output benchmark-report.json
+```
+
+The report records per-sample pipeline `processing_time`, end-to-end latency percentiles, transaction/reconciliation/review counts, and VLM exception counts. Ground truth is optional; no field or row accuracy is emitted unless `--ground-truth` is supplied. Supply JSON keyed by input filename (or an object with a `samples` key), for example:
+
+```json
+{
+  "statement-a.pdf": {
+    "account_number": "001-2-34567-8",
+    "transactions": [{"date": "01-01-25", "debit": 100.0, "balance": 900.0}]
+  }
+}
+```
+
+With truth, the report adds exact field accuracy and exact ordered row precision, recall, and F1 for only the fields present in the truth file. VLM calls that succeed are not exposed by the current API response, so the harness reports only response-evidenced VLM exception rows/events rather than inventing a call count.

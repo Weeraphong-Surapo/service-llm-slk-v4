@@ -4,6 +4,7 @@ import base64
 import json
 import math
 import socket
+import threading
 import urllib.error
 import urllib.request
 from typing import Literal
@@ -67,12 +68,23 @@ def accept_transaction_row(
 
 
 class LocalVisionExtractor:
-    def __init__(self, base_url: str, model: str, timeout_seconds: int = 90):
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        timeout_seconds: int = 90,
+        semaphore: threading.BoundedSemaphore | None = None,
+    ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout_seconds = timeout_seconds
+        self._semaphore = semaphore or threading.BoundedSemaphore(1)
 
     def extract_transaction_text(self, image_bytes: bytes) -> VLMTransactionResponse:
+        with self._semaphore:
+            return self._extract_transaction_text(image_bytes)
+
+    def _extract_transaction_text(self, image_bytes: bytes) -> VLMTransactionResponse:
         payload = {
             "model": self.model,
             "format": "json",

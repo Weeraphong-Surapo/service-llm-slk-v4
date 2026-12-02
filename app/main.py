@@ -3,19 +3,21 @@ from __future__ import annotations
 import os
 import logging
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.config import settings
 from app.document import DocumentValidationError, detect_document_kind, iter_document_pages
 from app.engine import ModelUnavailableError, PaddleOCRProvider, gpu_diagnostics
+from app.limits import DocumentAdmissionController
 from app.extractor import build_field_quality, extract_tax_invoice, sanitize_financial_data
 from app.llm import (
     LLMExtractionError,
@@ -44,6 +46,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.document_admission = DocumentAdmissionController(settings.document_concurrency)
+    app.state.vlm_semaphore = threading.BoundedSemaphore(settings.vlm_concurrency)
     provider = PaddleOCRProvider(settings)
     if settings.load_model:
         await run_in_threadpool(provider.initialize)
@@ -59,6 +63,19 @@ app = FastAPI(
     description="Phase 1 internal OCR API. Async jobs/Redis arrive in Phase 3.",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def document_admission(request: Request, call_next):
+    if request.url.path != "/api/v1/ocr":
+        return await call_next(request)
+    admission: DocumentAdmissionController = request.app.state.document_admission
+    if not admission.try_acquire():
+        return JSONResponse(status_code=429, content={"detail": "Document processing capacity is exhausted"})
+    try:
+        return await call_next(request)
+    finally:
+        admission.release()
 
 
 @app.get("/api/v1/health", response_model=HealthResponse)
@@ -116,6 +133,7 @@ def _process_document(
     response_schema: ResponseSchema,
     prompt: str | None,
     job_id: str | None = None,
+    vlm_semaphore: threading.BoundedSemaphore | None = None,
 ) -> DocumentResult:
     started = time.perf_counter()
     job_id = job_id or str(uuid.uuid4())
@@ -204,10 +222,19 @@ def _process_document(
     elif response_schema == ResponseSchema.bank_statement_v1:
         assert statement_observability is not None
         try:
+            vision_extractor = (
+                LocalVisionExtractor(settings.vlm_base_url, "qwen2.5vl:7b")
+                if vlm_semaphore is None
+                else LocalVisionExtractor(
+                    settings.vlm_base_url,
+                    "qwen2.5vl:7b",
+                    semaphore=vlm_semaphore,
+                )
+            )
             statement = extract_bank_statement_hybrid(
                 pages,
                 statement_images,
-                LocalVisionExtractor(settings.vlm_base_url, "qwen2.5vl:7b"),
+                vision_extractor,
                 ocr_confidence_thresholds=settings.statement_ocr_field_confidence_thresholds,
                 observability=statement_observability,
             )
@@ -306,6 +333,7 @@ async def ocr(
             response_schema,
             prompt,
             job_id,
+            app.state.vlm_semaphore,
         )
         if response_type == ResponseType.text:
             return PlainTextResponse(

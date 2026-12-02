@@ -160,4 +160,6 @@ class GPUHealthResponse(BaseModel):
     compiled_with_cuda: bool = False
     device_count: int = 0
     configured_device: str
+    memory_used_mb: int | None = None
+    memory_total_mb: int | None = None
     error: str | None = None

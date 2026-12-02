@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import threading
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -163,8 +164,8 @@ def test_bank_statement_processing_retains_image_for_hybrid_vlm_then_closes_it(m
     captured = {}
 
     class Vision:
-        def __init__(self, base_url, model):
-            captured.update(base_url=base_url, model=model)
+        def __init__(self, base_url, model, semaphore=None):
+            captured.update(base_url=base_url, model=model, semaphore=semaphore)
 
         def extract_transaction_text(self, image_bytes):
             return {"description": "VLM description", "teller_no": "T-001"}
@@ -177,13 +178,15 @@ def test_bank_statement_processing_retains_image_for_hybrid_vlm_then_closes_it(m
         def recognize(self, ignored_image, page_number):
             return page
 
+    semaphore = threading.BoundedSemaphore(1)
     result = _process_document(
         StatementProvider(), path, "image", DocumentType.bank_statement, ResponseType.json,
-        ResponseSchema.bank_statement_v1, None,
+        ResponseSchema.bank_statement_v1, None, vlm_semaphore=semaphore,
     )
 
     transaction = result.structured_data.data["transactions"][0]
     assert transaction["description"] == "โอนเงิน"
     assert transaction["teller_no"] is None
+    assert captured["semaphore"] is semaphore
     assert image.closed
     assert not path.exists()

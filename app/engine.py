@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.metadata
 import logging
 import os
+import subprocess
 import threading
 from collections.abc import Mapping
 from typing import Any
@@ -170,6 +171,8 @@ def gpu_diagnostics(configured_device: str) -> dict[str, Any]:
         "compiled_with_cuda": False,
         "device_count": 0,
         "configured_device": configured_device,
+        "memory_used_mb": None,
+        "memory_total_mb": None,
         "error": None,
     }
     try:
@@ -182,4 +185,18 @@ def gpu_diagnostics(configured_device: str) -> dict[str, Any]:
         result["available"] = result["compiled_with_cuda"] and result["device_count"] > 0
     except Exception as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
+    try:
+        completed = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=1,
+        )
+        first_line = completed.stdout.splitlines()[0]
+        used, total = (int(value.strip()) for value in first_line.split(",", maxsplit=1))
+        result["memory_used_mb"] = used
+        result["memory_total_mb"] = total
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError, IndexError, ValueError):
+        pass
     return result

@@ -20,6 +20,8 @@ class Settings:
     detection_model: str = os.getenv("OCR_DETECTION_MODEL", "PP-OCRv5_mobile_det")
     recognition_model: str = os.getenv("OCR_RECOGNITION_MODEL", "th_PP-OCRv5_mobile_rec")
     inference_concurrency: int = int(os.getenv("OCR_INFERENCE_CONCURRENCY", "1"))
+    document_concurrency: int = int(os.getenv("OCR_DOCUMENT_CONCURRENCY", "1"))
+    vlm_concurrency: int = int(os.getenv("VLM_CONCURRENCY", "1"))
     render_dpi: int = int(os.getenv("OCR_RENDER_DPI", "200"))
     image_scale: float = float(os.getenv("OCR_IMAGE_SCALE", "1.5"))
     max_pages: int = int(os.getenv("OCR_MAX_PAGES", "20"))
@@ -48,6 +50,10 @@ class Settings:
     def validate(self) -> None:
         if self.inference_concurrency < 1:
             raise ValueError("OCR_INFERENCE_CONCURRENCY must be at least 1")
+        if self.document_concurrency < 1:
+            raise ValueError("OCR_DOCUMENT_CONCURRENCY must be at least 1")
+        if self.vlm_concurrency < 1:
+            raise ValueError("VLM_CONCURRENCY must be at least 1")
         if not 72 <= self.render_dpi <= 400:
             raise ValueError("OCR_RENDER_DPI must be between 72 and 400")
         if not 1.0 <= self.image_scale <= 2.0:
