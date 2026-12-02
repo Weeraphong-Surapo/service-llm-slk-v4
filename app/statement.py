@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from app.observability import StatementJobObservability
 
 _AMOUNT = r"[0-9][0-9,]*\.\d{2}"
-_DATE = r"\d{2}-\d{2}-\d{2}"
+_DATE = r"\d{2}[-/]\d{2}[-/]\d{2}"
 
 
 class BankTransaction(BaseModel):
@@ -32,6 +32,7 @@ class BankTransaction(BaseModel):
     balance: float | None = None
     channel: str | None = None
     teller_no: str | None = None
+    cheque_no: str | None = None
     review_required: bool = False
     exception_codes: list[str] = Field(default_factory=list)
     vlm_exception_codes: list[str] = Field(default_factory=list, exclude=True)
@@ -72,6 +73,29 @@ class TransactionRowCrop:
     page_number: int
     y_start: float
     y_end: float
+
+
+@dataclass(frozen=True)
+class StatementLayoutProfile:
+    """Coordinate rules for a bank-specific statement layout."""
+
+    bank_code: str
+    date_x: tuple[float, float]
+    date_pattern: str
+    opening_balance_label: str
+
+
+SCB_LAYOUT_PROFILE = StatementLayoutProfile(
+    bank_code="SCB",
+    date_x=(0, 80),
+    date_pattern=r"\d{2}/\d{2}/\d{2}",
+    opening_balance_label="ยอดเงินคงเหลือยกมา",
+)
+
+
+def _layout_profile(bank: BankMetadata) -> StatementLayoutProfile | None:
+    """Select an explicit coordinate profile only for its identified bank."""
+    return SCB_LAYOUT_PROFILE if bank.code == SCB_LAYOUT_PROFILE.bank_code else None
 
 
 def _amount(value: str) -> float:
@@ -195,9 +219,9 @@ def _header_value(lines: list[str], label: str) -> str | None:
 def _summary_balance(
     rows: list[tuple[TextBlock, float, float]], label: str
 ) -> tuple[float, dict[str, Any]] | None:
-    """Return a balance only when one exact OCR value shares the summary row."""
+    """Return a balance only when one OCR amount shares a matching summary row."""
     for label_block, label_x, label_y in rows:
-        if label_block.text.strip() != label:
+        if not label_block.text.strip().startswith(label):
             continue
         candidates = [
             block
@@ -208,6 +232,116 @@ def _summary_balance(
             value_block = candidates[0]
             return _amount(value_block.text.strip()), _field_provenance(value_block)
     return None
+
+
+def _extract_scb_layout(
+    page: PageResult,
+    rows: list[tuple[TextBlock, float, float]],
+    bank: BankMetadata,
+    *,
+    evaluate: bool,
+    ocr_confidence_thresholds: Mapping[str, float] | None,
+) -> StatementDocument:
+    """Extract the SCB coordinate layout without applying KBank column rules."""
+    opening_summary = _summary_balance(rows, SCB_LAYOUT_PROFILE.opening_balance_label)
+    starts = [
+        (block, y, max(point.y for point in block.bounding_box.points))
+        for block, x, y in rows
+        if SCB_LAYOUT_PROFILE.date_x[0] <= x < SCB_LAYOUT_PROFILE.date_x[1]
+        and re.fullmatch(SCB_LAYOUT_PROFILE.date_pattern, block.text.strip())
+    ]
+    transactions: list[BankTransaction] = []
+    for index, (date_block, y, date_bottom) in enumerate(starts):
+        next_start_y = starts[index + 1][1] if index + 1 < len(starts) else None
+        start_y = y - 8 if index == 0 else (starts[index - 1][1] + y) / 2
+        end_y = (y + next_start_y) / 2 if next_start_y is not None else float("inf")
+        cells = [row for row in rows if start_y <= row[2] < end_y]
+        layout_codes: list[str] = []
+        if next_start_y is not None and next_start_y < date_bottom:
+            layout_codes.append("layout_row_bounds_overlap")
+        if index and y < starts[index - 1][2]:
+            layout_codes.append("layout_row_bounds_overlap")
+
+        def first_in_column(left: float, right: float, pattern: str | None = None) -> TextBlock | None:
+            return next(
+                (
+                    block
+                    for block, x, _ in cells
+                    if left <= x < right and (pattern is None or re.fullmatch(pattern, block.text.strip()))
+                ),
+                None,
+            )
+
+        time_block = first_in_column(80, 170, r"\d{2}:\d{2}")
+        code_block = first_in_column(170, 240)
+        channel_block = first_in_column(240, 340)
+        cheque_block = first_in_column(340, 430)
+        debit_block = first_in_column(530, 665, _AMOUNT)
+        credit_block = first_in_column(665, 800, _AMOUNT)
+        balance_block = next(
+            (block for block, x, _ in cells if 900 <= x < 1100 and re.search(_AMOUNT, block.text)),
+            None,
+        )
+        description_block = first_in_column(1150, float("inf"))
+        if debit_block is None and credit_block is None:
+            layout_codes.append("layout_missing_amount")
+        if balance_block is None:
+            layout_codes.append("layout_missing_balance")
+
+        def value(block: TextBlock | None) -> float | None:
+            match = re.search(_AMOUNT, block.text) if block is not None else None
+            return _amount(match.group(0)) if match is not None else None
+
+        balance_match = re.search(_AMOUNT, balance_block.text) if balance_block is not None else None
+        merged_description = (
+            balance_block.text[balance_match.end() :].strip()
+            if balance_match is not None and balance_block is not None
+            else None
+        )
+        description = description_block.text.strip() if description_block else (merged_description or None)
+
+        field_blocks = {
+            "date": date_block,
+            "time": time_block,
+            "teller_no": code_block,
+            "channel": channel_block,
+            "cheque_no": cheque_block,
+            "debit": debit_block,
+            "credit": credit_block,
+            "balance": balance_block,
+            "description": description_block or (balance_block if merged_description else None),
+        }
+        transactions.append(
+            BankTransaction(
+                page_number=page.page_number,
+                date=date_block.text.strip(),
+                time=time_block.text.strip() if time_block else None,
+                teller_no=code_block.text.strip() if code_block else None,
+                channel=channel_block.text.strip() if channel_block else None,
+                cheque_no=cheque_block.text.strip() if cheque_block else None,
+                description=description,
+                debit=value(debit_block),
+                credit=value(credit_block),
+                balance=value(balance_block),
+                layout_exception_codes=list(dict.fromkeys(layout_codes)),
+                field_provenance={name: _field_provenance(block) for name, block in field_blocks.items() if block is not None},
+                evidence=[cell[0].text.strip() for cell in cells],
+            )
+        )
+    document = StatementDocument(
+        data=BankStatementData(
+            bank=bank,
+            opening_balance=opening_summary[0] if opening_summary else None,
+            field_provenance={"opening_balance": opening_summary[1]} if opening_summary else {},
+            transactions=transactions,
+        ),
+        warnings=[] if transactions else ["no_statement_transactions_extracted"],
+    )
+    if evaluate and _apply_transaction_evaluation(
+        document.data, ocr_confidence_thresholds=ocr_confidence_thresholds
+    ):
+        document.warnings.append("transaction_review_required")
+    return document
 
 
 def extract_bank_statement(pages: list[PageResult]) -> StatementDocument:
@@ -306,6 +440,15 @@ def extract_bank_statement_layout(
         ],
         key=lambda item: (item[2], item[1]),
     )
+    bank = detect_bank_header(pages)
+    if _layout_profile(bank) is SCB_LAYOUT_PROFILE:
+        return _extract_scb_layout(
+            pages[0],
+            rows,
+            bank,
+            evaluate=evaluate,
+            ocr_confidence_thresholds=ocr_confidence_thresholds,
+        )
     def right_of(label: str) -> str | None:
         for block, x, y in rows:
             if label in block.text:
@@ -392,7 +535,6 @@ def extract_bank_statement_layout(
             field_provenance=field_provenance,
             evidence=evidence,
         ))
-    bank = detect_bank_header(pages)
     warnings = [] if transactions else ["no_statement_transactions_extracted"]
     document = StatementDocument(
         data=BankStatementData(

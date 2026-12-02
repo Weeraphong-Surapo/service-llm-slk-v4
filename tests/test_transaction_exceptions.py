@@ -170,6 +170,25 @@ def test_layout_exception_codes_ignores_a_malformed_string_value():
     assert result.review_required is False
 
 
+def test_scb_short_slash_date_is_a_valid_transaction_date():
+    evidence = {"source": "ocr", "evidence": "visible"}
+
+    result = evaluate_transaction_exceptions(
+        [
+            {
+                "date": "08/01/25",
+                "debit": "100.00",
+                "balance": "900.00",
+                "provenance": {"date": evidence, "debit": evidence, "balance": evidence},
+            }
+        ],
+        opening_balance="1000.00",
+    )
+
+    assert result.exceptions == []
+    assert result.review_required is False
+
+
 def test_low_ocr_confidence_ignores_missing_confidence_and_non_ocr_provenance():
     result = evaluate_transaction_exceptions(
         [

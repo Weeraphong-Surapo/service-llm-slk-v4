@@ -92,3 +92,92 @@ def test_layout_marks_overlapping_date_started_row_bounds_for_review():
         ["layout_row_bounds_overlap", "balance_reconciliation_failed"],
     ]
     assert [transaction.review_required for transaction in document.data.transactions] == [True, True]
+
+
+def test_scb_profile_extracts_coordinate_columns_and_opening_balance_with_provenance():
+    document = extract_bank_statement_layout(
+        [
+            _page(
+                [
+                    _block("Siam Commercial Bank", 20, 40),
+                    _block("ยอดเงินคงเหลือยกมา (BALANCE BROUGHT FORWARD)", 178, 535),
+                    _block("1,000.00", 957, 533),
+                    _block("08/01/25", 20, 574),
+                    _block("09:15", 108, 574),
+                    _block("TRF", 190, 574),
+                    _block("SCB EASY", 260, 574),
+                    _block("123456", 345, 574),
+                    _block("100.00", 560, 574),
+                    _block("900.00", 957, 574),
+                    _block("Transfer to savings", 1230, 574),
+                ]
+            )
+        ]
+    )
+
+    transaction = document.data.transactions[0]
+    assert document.data.bank.code == "SCB"
+    assert document.data.opening_balance == 1000.0
+    assert document.data.field_provenance["opening_balance"]["confidence"] == 0.99
+    assert (transaction.date, transaction.time, transaction.teller_no, transaction.cheque_no) == ("08/01/25", "09:15", "TRF", "123456")
+    assert (transaction.channel, transaction.description) == ("SCB EASY", "Transfer to savings")
+    assert (transaction.debit, transaction.credit, transaction.balance) == (100.0, None, 900.0)
+    assert set(transaction.field_provenance) == {"date", "time", "teller_no", "channel", "cheque_no", "debit", "balance", "description"}
+    assert {field: value["confidence"] for field, value in transaction.field_provenance.items()} == {
+        "date": 0.99,
+        "time": 0.99,
+        "teller_no": 0.99,
+        "channel": 0.99,
+        "cheque_no": 0.99,
+        "debit": 0.99,
+        "balance": 0.99,
+        "description": 0.99,
+    }
+    assert transaction.exception_codes == []
+
+
+def test_scb_profile_keeps_a_merged_balance_and_description_on_its_closest_date_row():
+    document = extract_bank_statement_layout(
+        [
+            _page(
+                [
+                    _block("Siam Commercial Bank", 20, 40),
+                    _block("ยอดเงินคงเหลือยกมา (BALANCE BROUGHT FORWARD)", 178, 535),
+                    _block("7,075.78", 957, 533),
+                    _block("08/01/25", 19, 574),
+                    _block("10:00", 106, 574),
+                    _block("200.00", 589, 575),
+                    _block("6,875.78เดอะมอลล์ ทาพระ", 958, 575),
+                    _block("3,000.00", 767, 610),
+                    _block("9,875.78กลิกรไทย (KBANK)", 959, 611),
+                    _block("08/01/25", 18, 613),
+                    _block("10:12", 109, 614),
+                ]
+            )
+        ]
+    )
+
+    assert [(transaction.debit, transaction.credit, transaction.balance, transaction.description) for transaction in document.data.transactions] == [
+        (200.0, None, 6875.78, "เดอะมอลล์ ทาพระ"),
+        (None, 3000.0, 9875.78, "กลิกรไทย (KBANK)"),
+    ]
+
+
+def test_non_scb_bank_keeps_kbank_coordinate_profile():
+    document = extract_bank_statement_layout(
+        [
+            _page(
+                [
+                    _block("KASIKORNBANK", 20, 40),
+                    _block("01-01-25", 190, 500),
+                    _block("โอนเงิน", 340, 500),
+                    _block("100.00", 650, 500),
+                    _block("900.00", 850, 500),
+                ]
+            )
+        ]
+    )
+
+    transaction = document.data.transactions[0]
+    assert (transaction.debit, transaction.credit, transaction.balance) == (100.0, None, 900.0)
+    assert transaction.description == "โอนเงิน"
