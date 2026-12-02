@@ -95,3 +95,47 @@ def extract_bank_statement(pages: list[PageResult]) -> StatementDocument:
         ),
         warnings=warnings,
     )
+
+
+def extract_bank_statement_layout(pages: list[PageResult]) -> StatementDocument:
+    """Extract KBank-style statement rows using OCR coordinates."""
+    rows = sorted(
+        [
+            (block.text.strip(), min(point.x for point in block.bounding_box.points), min(point.y for point in block.bounding_box.points))
+            for page in pages for block in page.text_blocks if block.text.strip()
+        ],
+        key=lambda item: (item[2], item[1]),
+    )
+    def right_of(label: str) -> str | None:
+        for text, x, y in rows:
+            if label in text:
+                candidates = sorted((r for r in rows if r[1] > x and abs(r[2] - y) < 30), key=lambda r: r[1])
+                return candidates[-1][0] if candidates else None
+        return None
+    account = right_of("เลขที่บัญชี")
+    period = right_of("รอบระหว่าง") or ""
+    period_match = re.search(r"(\d{2}/\d{2}/\d{4})\s*-?\s*(\d{2}/\d{2}/\d{4})", period)
+    starts = [row for row in rows if row[1] < 260 and re.fullmatch(_DATE, row[0])]
+    transactions: list[BankTransaction] = []
+    for index, (date, _, y) in enumerate(starts):
+        end_y = starts[index + 1][2] - 1 if index + 1 < len(starts) else float("inf")
+        cells = [row for row in rows if y - 8 <= row[2] < end_y]
+        evidence = [cell[0] for cell in cells]
+        amount_text = next((text for text, x, _ in cells if 560 <= x < 790 and re.search(_AMOUNT, text)), None)
+        balance_text = next((text for text, x, _ in cells if 790 <= x < 960 and re.search(_AMOUNT, text)), None)
+        if not amount_text or not balance_text:
+            continue
+        amount_match = re.search(_AMOUNT, amount_text)
+        balance_match = re.search(_AMOUNT, balance_text)
+        if amount_match is None or balance_match is None:
+            continue
+        amount = _amount(amount_match.group(0))
+        balance = _amount(balance_match.group(0))
+        time = next((text for text, x, _ in cells if 260 <= x < 330 and re.fullmatch(r"\d{2}:\d{2}", text)), None)
+        description = next((text for text, x, _ in cells if 330 <= x < 560), None)
+        channel = next((text for text, x, _ in cells if 790 <= x < 1110 and any(k in text for k in ("K PLUS", "K BIZ", "Internet"))), None)
+        if channel is not None:
+            channel = re.sub(r"^[0-9,.]+", "", channel).strip()
+        is_debit = description is not None and "รับโอน" not in description and ("โอน" in description or "ค่าธรรมเนียม" in description or "ภาษีหัก" in description)
+        transactions.append(BankTransaction(date=date, time=time, description=description, debit=amount if is_debit else None, credit=None if is_debit else amount, balance=balance, channel=channel, evidence=evidence))
+    return StatementDocument(data=BankStatementData(account_number=account, period_start=period_match.group(1) if period_match else None, period_end=period_match.group(2) if period_match else None, transactions=transactions), warnings=[] if transactions else ["no_statement_transactions_extracted"])

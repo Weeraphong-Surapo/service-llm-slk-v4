@@ -24,7 +24,7 @@ from app.llm import (
     prepare_llm_ocr_context,
     preserve_rule_evidence,
 )
-from app.statement import extract_bank_statement
+from app.statement import extract_bank_statement_layout
 from app.schemas import (
     DocumentResult,
     DocumentType,
@@ -171,7 +171,7 @@ def _process_document(
             )
         )
     elif response_schema == ResponseSchema.bank_statement_v1:
-        statement = extract_bank_statement(pages)
+        statement = extract_bank_statement_layout(pages)
         structured_data = StructuredDocument(
             document_type=document_type,
             extraction_status="completed" if statement.data.transactions else "partial",

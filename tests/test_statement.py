@@ -1,4 +1,4 @@
-from app.statement import extract_bank_statement
+from app.statement import extract_bank_statement, extract_bank_statement_layout
 from app.schemas import BoundingBox, PageResult, Point, TextBlock
 
 
@@ -59,3 +59,29 @@ def test_classifies_received_transfer_as_credit_not_debit():
 
     assert transaction.credit == 847800.04
     assert transaction.debit is None
+
+
+def test_layout_parser_uses_columns_when_balance_is_merged_with_channel():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)])
+        return TextBlock(text=text, confidence=0.99, bounding_box=box)
+
+    blocks = [
+        block("เลขที่บัญชี", 966, 236), block("006-2-49167-1", 1093, 237),
+        block("รอบระหว่าง", 964, 274), block("01/02/2025- 30/06/2025", 1094, 273),
+        block("13-02-25", 190, 564), block("17:35", 280, 565), block("ฝากด้วยเช็อค", 340, 566),
+        block("369,685.00", 658, 570), block("369,931.72", 833, 575), block("K PLUS SME", 921, 574),
+        block("20-02-25", 188, 595), block("09:56", 277, 595), block("โอนเงิน", 338, 596),
+        block("369,685.00", 617, 602), block("246.72K PLUS SME", 861, 605),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    document = extract_bank_statement_layout([page])
+
+    assert document.data.account_number == "006-2-49167-1"
+    assert document.data.period_start == "01/02/2025"
+    assert document.data.period_end == "30/06/2025"
+    assert len(document.data.transactions) == 2
+    assert document.data.transactions[1].debit == 369685.0
+    assert document.data.transactions[1].balance == 246.72
+    assert document.data.transactions[1].channel == "K PLUS SME"
