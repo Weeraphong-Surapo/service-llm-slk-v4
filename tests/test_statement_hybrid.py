@@ -1,9 +1,11 @@
 from io import BytesIO
 
 from PIL import Image
+import pytest
 
 from app.statement import extract_bank_statement_hybrid, transaction_row_crops
 from app.schemas import BoundingBox, PageResult, Point, TextBlock
+from app.vlm import VLMExtractionError
 
 
 def test_transaction_row_crops_keep_rows_separate():
@@ -71,7 +73,12 @@ def test_hybrid_extraction_marks_transaction_for_review_when_reconciliation_fail
 
     class Vision:
         def extract_transaction_text(self, image_bytes: bytes):
-            return {"description": "โอนเงิน", "teller_no": "T-001"}
+            return {
+                "status": "ok",
+                "fields": {"description": "โอนเงิน", "teller_no": "T-001"},
+                "uncertain_fields": [],
+                "reason": None,
+            }
 
     document = extract_bank_statement_hybrid([page], {1: Image.new("RGB", (1000, 800), "white")}, Vision())
 
@@ -96,7 +103,12 @@ def test_hybrid_assigns_evaluator_codes_after_collecting_all_rows():
 
         def extract_transaction_text(self, image_bytes: bytes) -> dict[str, str | None]:
             self.calls += 1
-            return {"description": "reviewed transfer", "teller_no": "T-001"}
+            return {
+                "status": "ok",
+                "fields": {"description": "reviewed transfer", "teller_no": "T-001"},
+                "uncertain_fields": [],
+                "reason": None,
+            }
 
     vision = Vision()
     document = extract_bank_statement_hybrid([page], {1: Image.new("RGB", (1000, 800), "white")}, vision)
@@ -125,3 +137,66 @@ def test_hybrid_extraction_marks_transaction_for_review_when_vlm_fails():
 
     assert document.data.transactions[0].review_required is True
     assert document.data.transactions[0].exception_codes == ["opening_balance_unverifiable"]
+
+
+def test_hybrid_marks_vlm_timeout_with_non_pii_exception_code():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)])
+        return TextBlock(text=text, confidence=0.99, bounding_box=box)
+
+    blocks = [
+        block("01-01-25", 190, 500), block("100.00", 650, 500), block("900.00", 850, 500),
+        block("02-01-25", 190, 550), block("200.00", 650, 550), block("800.00", 850, 550),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    class TimedOutVision:
+        def extract_transaction_text(self, image_bytes: bytes):
+            raise TimeoutError("connection timed out")
+
+    document = extract_bank_statement_hybrid(
+        [page], {1: Image.new("RGB", (1000, 800), "white")}, TimedOutVision()
+    )
+
+    assert document.data.transactions[1].review_required is True
+    assert "vlm_timeout" in document.data.transactions[1].exception_codes
+
+
+@pytest.mark.parametrize(
+    ("vision_result", "expected_code"),
+    [
+        (
+            {
+                "status": "unreadable",
+                "fields": {"description": None, "teller_no": None},
+                "uncertain_fields": ["description", "teller_no"],
+                "reason": "unreadable",
+            },
+            "vlm_unreadable_output",
+        ),
+        (VLMExtractionError("vlm_invalid_json"), "vlm_invalid_json"),
+    ],
+)
+def test_hybrid_marks_unreadable_or_invalid_vlm_output_for_review(vision_result, expected_code):
+    def block(text: str, x: float, y: float) -> TextBlock:
+        box = BoundingBox(points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)])
+        return TextBlock(text=text, confidence=0.99, bounding_box=box)
+
+    blocks = [
+        block("01-01-25", 190, 500), block("100.00", 650, 500), block("900.00", 850, 500),
+        block("02-01-25", 190, 550), block("200.00", 650, 550), block("800.00", 850, 550),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(item.text for item in blocks), text_blocks=blocks, bounding_boxes=[item.bounding_box for item in blocks], confidence=0.99)
+
+    class Vision:
+        def extract_transaction_text(self, image_bytes: bytes):
+            if isinstance(vision_result, Exception):
+                raise vision_result
+            return vision_result
+
+    document = extract_bank_statement_hybrid(
+        [page], {1: Image.new("RGB", (1000, 800), "white")}, Vision()
+    )
+
+    assert document.data.transactions[1].review_required is True
+    assert expected_code in document.data.transactions[1].exception_codes

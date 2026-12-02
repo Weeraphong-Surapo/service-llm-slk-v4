@@ -22,6 +22,11 @@ BLOCKING_EXCEPTION_CODES = frozenset(
         "layout_missing_balance",
         "layout_column_boundary_ambiguous",
         "layout_row_bounds_overlap",
+        "vlm_timeout",
+        "vlm_invalid_json",
+        "vlm_unreadable_output",
+        "vlm_invalid_response",
+        "vlm_request_failed",
     }
 )
 

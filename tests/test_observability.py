@@ -93,7 +93,12 @@ def test_statement_processing_logs_correlated_stage_metrics_and_counts(monkeypat
             pass
 
         def extract_transaction_text(self, _):
-            return {"description": "private transaction", "teller_no": "private teller"}
+            return {
+                "status": "ok",
+                "fields": {"description": "private transaction", "teller_no": "private teller"},
+                "uncertain_fields": [],
+                "reason": None,
+            }
 
     monkeypatch.setattr("app.main.LocalVisionExtractor", Vision)
     path = tmp_path / "statement.png"

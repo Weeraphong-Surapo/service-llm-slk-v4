@@ -8,11 +8,12 @@ from typing import TYPE_CHECKING, Any, Mapping, Protocol
 from PIL import Image
 from dataclasses import dataclass
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.schemas import PageResult, TextBlock
+from app.statement_accounting import ACCOUNTING_BLOCKING_EXCEPTION_CODES, evaluate_statement_accounting
 from app.transaction_exceptions import BLOCKING_EXCEPTION_CODES, evaluate_transaction_exceptions
-from app.vlm import accept_transaction_row, crop_transaction_row
+from app.vlm import VLMExtractionError, VLMTransactionResponse, accept_transaction_row, crop_transaction_row
 
 if TYPE_CHECKING:
     from app.observability import StatementJobObservability
@@ -22,6 +23,7 @@ _DATE = r"\d{2}-\d{2}-\d{2}"
 
 
 class BankTransaction(BaseModel):
+    page_number: int | None = None
     date: str
     time: str | None = None
     description: str | None = None
@@ -32,6 +34,7 @@ class BankTransaction(BaseModel):
     teller_no: str | None = None
     review_required: bool = False
     exception_codes: list[str] = Field(default_factory=list)
+    vlm_exception_codes: list[str] = Field(default_factory=list, exclude=True)
     layout_exception_codes: list[str] = Field(default_factory=list)
     field_provenance: dict[str, dict[str, Any]] = Field(default_factory=dict)
     evidence: list[str] = Field(default_factory=list)
@@ -41,6 +44,8 @@ class BankStatementData(BaseModel):
     account_number: str | None = None
     period_start: str | None = None
     period_end: str | None = None
+    opening_balance: float | None = None
+    closing_balance: float | None = None
     transactions: list[BankTransaction] = Field(default_factory=list)
 
 
@@ -87,17 +92,21 @@ def _apply_transaction_evaluation(
         ],
         ocr_confidence_thresholds=ocr_confidence_thresholds,
     )
+    accounting_evaluation = evaluate_statement_accounting(BankStatementData(transactions=transactions))
+    exceptions = [*evaluation.exceptions, *accounting_evaluation.exceptions]
     exceptions_by_row: dict[int, list[str]] = {index: [] for index in range(len(transactions))}
-    for exception in evaluation.exceptions:
+    for exception in exceptions:
         exceptions_by_row[exception.row_index].append(exception.code)
     for index, transaction in enumerate(transactions):
-        transaction.exception_codes = exceptions_by_row[index]
+        transaction.exception_codes = list(dict.fromkeys([
+            *transaction.vlm_exception_codes,
+            *exceptions_by_row[index],
+        ]))
         transaction.review_required = any(
-            exception.code in BLOCKING_EXCEPTION_CODES
-            for exception in evaluation.exceptions
-            if exception.row_index == index
+            code in BLOCKING_EXCEPTION_CODES | ACCOUNTING_BLOCKING_EXCEPTION_CODES
+            for code in transaction.exception_codes
         )
-    return evaluation.review_required
+    return any(transaction.review_required for transaction in transactions)
 
 
 def transaction_row_crops(page: PageResult) -> list[TransactionRowCrop]:
@@ -278,6 +287,7 @@ def extract_bank_statement_layout(
         if balance_block is not None:
             field_provenance["balance"] = _field_provenance(balance_block)
         transactions.append(BankTransaction(
+            page_number=pages[0].page_number,
             date=date_block.text.strip(),
             time=time,
             description=description,
@@ -298,7 +308,7 @@ def extract_bank_statement_layout(
 
 
 class TransactionVisionExtractor(Protocol):
-    def extract_transaction_text(self, image_bytes: bytes) -> dict[str, str | None]: ...
+    def extract_transaction_text(self, image_bytes: bytes) -> VLMTransactionResponse: ...
 
 
 def _row_png(image: Image.Image, crop: TransactionRowCrop) -> bytes:
@@ -351,14 +361,20 @@ def extract_bank_statement_hybrid(
                 try:
                     if observability is not None:
                         observability.record_vlm_call()
-                    vlm_data = vision_extractor.extract_transaction_text(_row_png(image, crops[index]))
-                    description = vlm_data.get("description")
-                    teller_no = vlm_data.get("teller_no")
-                    if all(value is None or isinstance(value, str) for value in (description, teller_no)):
-                        transaction.description = description
-                        transaction.teller_no = teller_no
-                except Exception:
-                    pass
+                    vlm_data = VLMTransactionResponse.model_validate(
+                        vision_extractor.extract_transaction_text(_row_png(image, crops[index]))
+                    )
+                    if vlm_data.status == "unreadable":
+                        transaction.vlm_exception_codes.append("vlm_unreadable_output")
+                    else:
+                        transaction.description = vlm_data.fields.description
+                        transaction.teller_no = vlm_data.fields.teller_no
+                except TimeoutError:
+                    transaction.vlm_exception_codes.append("vlm_timeout")
+                except VLMExtractionError as error:
+                    transaction.vlm_exception_codes.append(error.code)
+                except ValidationError:
+                    transaction.vlm_exception_codes.append("vlm_invalid_response")
                 finally:
                     if observability is not None:
                         observability.add_stage_duration("vlm", time.perf_counter() - vlm_started)
