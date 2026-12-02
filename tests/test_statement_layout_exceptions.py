@@ -181,3 +181,105 @@ def test_non_scb_bank_keeps_kbank_coordinate_profile():
     transaction = document.data.transactions[0]
     assert (transaction.debit, transaction.credit, transaction.balance) == (100.0, None, 900.0)
     assert transaction.description == "โอนเงิน"
+
+
+def test_bbl_profile_extracts_header_opening_balance_and_coordinate_columns_with_provenance():
+    document = extract_bank_statement_layout(
+        [
+            _page(
+                [
+                    _block("Bangkok Bank", 20, 40),
+                    _block("1aruที่บัญชี/AccountNo.245-0-32044-1", 191, 707),
+                    _block("01/01/2025 - 12/03/2025", 1179, 362),
+                    _block("01/01 B/F", 189, 878),
+                    _block("74,981.67", 1055, 877),
+                    _block("08/01", 188, 904),
+                    _block("SMART", 264, 905),
+                    _block("83,728.00", 811, 902),
+                    _block("158,709.67", 1046, 903),
+                    _block("Auto", 1196, 903),
+                    _block("SCBTX7627 THAI UNION", 1285, 898),
+                ]
+            )
+        ]
+    )
+
+    transaction = document.data.transactions[0]
+    assert document.data.bank.code == "BBL"
+    assert (document.data.account_number, document.data.period_start, document.data.period_end) == (
+        "245-0-32044-1",
+        "01/01/2025",
+        "12/03/2025",
+    )
+    assert document.data.opening_balance == 74981.67
+    assert (transaction.date, transaction.description, transaction.cheque_no, transaction.channel) == (
+        "08/01",
+        "SMART SCBTX7627 THAI UNION",
+        None,
+        "Auto",
+    )
+    assert (transaction.debit, transaction.credit, transaction.balance) == (None, 83728.0, 158709.67)
+    assert transaction.evidence == [
+        "08/01",
+        "SMART",
+        "83,728.00",
+        "158,709.67",
+        "Auto",
+        "SCBTX7627 THAI UNION",
+    ]
+    assert set(document.data.field_provenance) == {
+        "account_number",
+        "period_start",
+        "period_end",
+        "opening_balance",
+    }
+    assert set(transaction.field_provenance) == {
+        "date",
+        "description",
+        "credit",
+        "balance",
+        "channel",
+    }
+    assert transaction.exception_codes == []
+
+
+def test_bbl_profile_excludes_blocks_left_of_the_date_column_from_row_evidence():
+    document = extract_bank_statement_layout(
+        [
+            _page(
+                [
+                    _block("Bangkok Bank", 20, 40),
+                    _block("08/01", 188, 904),
+                    _block("stray OCR", 2, 909),
+                    _block("SMART", 264, 905),
+                    _block("83,728.00", 811, 902),
+                    _block("158,709.67", 1046, 903),
+                ]
+            )
+        ]
+    )
+
+    assert document.data.transactions[0].evidence == ["08/01", "SMART", "83,728.00", "158,709.67"]
+
+
+def test_bbl_profile_marks_a_proven_balance_reconciliation_failure_for_review():
+    document = extract_bank_statement_layout(
+        [
+            _page(
+                [
+                    _block("Bangkok Bank", 20, 40),
+                    _block("01/01 B/F", 189, 878),
+                    _block("1,000.00", 1055, 877),
+                    _block("08/01", 188, 904),
+                    _block("CASH WITHDRAW", 264, 905),
+                    _block("100.00", 654, 902),
+                    _block("950.00", 1046, 903),
+                ]
+            )
+        ]
+    )
+
+    transaction = document.data.transactions[0]
+    assert transaction.exception_codes == ["balance_reconciliation_failed", "opening_balance_reconciliation_failed"]
+    assert transaction.review_required is True
+    assert document.warnings == ["transaction_review_required"]

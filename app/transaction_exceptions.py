@@ -127,12 +127,12 @@ def _decimal(value: Any) -> Decimal | None:
 def _valid_date(value: Any) -> bool:
     if not isinstance(value, str):
         return False
-    return any(_parses_date(value, fmt) for fmt in ("%d-%m-%y", "%d-%m-%Y", "%d/%m/%y", "%d/%m/%Y", "%Y-%m-%d"))
+    return any(_parses_date(value, fmt) for fmt in ("%d-%m-%y", "%d-%m-%Y", "%d/%m/%y", "%d/%m/%Y", "%d/%m", "%Y-%m-%d"))
 
 
 def _parses_date(value: str, fmt: str) -> bool:
     try:
-        datetime.strptime(value, fmt)
+        datetime.strptime(f"{value}/2001", "%d/%m/%Y") if fmt == "%d/%m" else datetime.strptime(value, fmt)
     except ValueError:
         return False
     return True

@@ -92,10 +92,20 @@ SCB_LAYOUT_PROFILE = StatementLayoutProfile(
     opening_balance_label="ยอดเงินคงเหลือยกมา",
 )
 
+BBL_LAYOUT_PROFILE = StatementLayoutProfile(
+    bank_code="BBL",
+    date_x=(170, 250),
+    date_pattern=r"\d{2}/\d{2}",
+    opening_balance_label="B/F",
+)
+
 
 def _layout_profile(bank: BankMetadata) -> StatementLayoutProfile | None:
     """Select an explicit coordinate profile only for its identified bank."""
-    return SCB_LAYOUT_PROFILE if bank.code == SCB_LAYOUT_PROFILE.bank_code else None
+    return next(
+        (profile for profile in (SCB_LAYOUT_PROFILE, BBL_LAYOUT_PROFILE) if bank.code == profile.bank_code),
+        None,
+    )
 
 
 def _amount(value: str) -> float:
@@ -234,6 +244,13 @@ def _summary_balance(
     return None
 
 
+def _row_cells(
+    rows: list[tuple[TextBlock, float, float]], start_y: float, end_y: float, profile: StatementLayoutProfile
+) -> list[tuple[TextBlock, float, float]]:
+    """Limit a row to the profile's table area before assigning coordinate columns."""
+    return [row for row in rows if profile.date_x[0] <= row[1] and start_y <= row[2] < end_y]
+
+
 def _extract_scb_layout(
     page: PageResult,
     rows: list[tuple[TextBlock, float, float]],
@@ -243,6 +260,7 @@ def _extract_scb_layout(
     ocr_confidence_thresholds: Mapping[str, float] | None,
 ) -> StatementDocument:
     """Extract the SCB coordinate layout without applying KBank column rules."""
+    profile = SCB_LAYOUT_PROFILE
     opening_summary = _summary_balance(rows, SCB_LAYOUT_PROFILE.opening_balance_label)
     starts = [
         (block, y, max(point.y for point in block.bounding_box.points))
@@ -255,7 +273,7 @@ def _extract_scb_layout(
         next_start_y = starts[index + 1][1] if index + 1 < len(starts) else None
         start_y = y - 8 if index == 0 else (starts[index - 1][1] + y) / 2
         end_y = (y + next_start_y) / 2 if next_start_y is not None else float("inf")
-        cells = [row for row in rows if start_y <= row[2] < end_y]
+        cells = _row_cells(rows, start_y, end_y, profile)
         layout_codes: list[str] = []
         if next_start_y is not None and next_start_y < date_bottom:
             layout_codes.append("layout_row_bounds_overlap")
@@ -340,6 +358,126 @@ def _extract_scb_layout(
     if evaluate and _apply_transaction_evaluation(
         document.data, ocr_confidence_thresholds=ocr_confidence_thresholds
     ):
+        document.warnings.append("transaction_review_required")
+    return document
+
+
+def _extract_bbl_layout(
+    page: PageResult,
+    rows: list[tuple[TextBlock, float, float]],
+    bank: BankMetadata,
+    *,
+    evaluate: bool,
+    ocr_confidence_thresholds: Mapping[str, float] | None,
+) -> StatementDocument:
+    """Extract Bangkok Bank's coordinate layout without applying other bank rules."""
+    profile = BBL_LAYOUT_PROFILE
+    account_block = next((block for block, x, _ in rows if 170 <= x < 600 and "Account" in block.text), None)
+    account_match = re.search(r"Account\s*No\.?\s*([0-9-]+)", account_block.text, re.IGNORECASE) if account_block else None
+    period_block = next(
+        (block for block, x, _ in rows if 1100 <= x and re.search(r"\d{2}/\d{2}/\d{4}\s*-\s*\d{2}/\d{2}/\d{4}", block.text)),
+        None,
+    )
+    period_match = re.search(r"(\d{2}/\d{2}/\d{4})\s*-\s*(\d{2}/\d{2}/\d{4})", period_block.text) if period_block else None
+    opening_label = next(
+        (block for block, x, _ in rows if BBL_LAYOUT_PROFILE.date_x[0] <= x < BBL_LAYOUT_PROFILE.date_x[1] and BBL_LAYOUT_PROFILE.opening_balance_label in block.text),
+        None,
+    )
+    opening_y = min(point.y for point in opening_label.bounding_box.points) if opening_label else None
+    opening_block = next(
+        (
+            block for block, x, y in rows
+            if opening_y is not None and 1000 <= x < 1150 and abs(y - opening_y) < 30
+            and re.fullmatch(_AMOUNT, block.text.strip())
+        ),
+        None,
+    )
+    starts = [
+        (block, y, max(point.y for point in block.bounding_box.points))
+        for block, x, y in rows
+        if BBL_LAYOUT_PROFILE.date_x[0] <= x < BBL_LAYOUT_PROFILE.date_x[1]
+        and re.fullmatch(BBL_LAYOUT_PROFILE.date_pattern, block.text.strip())
+    ]
+    transactions: list[BankTransaction] = []
+    for index, (date_block, y, date_bottom) in enumerate(starts):
+        next_start_y = starts[index + 1][1] if index + 1 < len(starts) else None
+        start_y = y - 8 if index == 0 else (starts[index - 1][1] + y) / 2
+        end_y = (y + next_start_y) / 2 if next_start_y is not None else float("inf")
+        cells = _row_cells(rows, start_y, end_y, profile)
+        layout_codes: list[str] = []
+        if next_start_y is not None and next_start_y < date_bottom:
+            layout_codes.append("layout_row_bounds_overlap")
+        if index and y < starts[index - 1][2]:
+            layout_codes.append("layout_row_bounds_overlap")
+
+        def first_in_column(left: float, right: float, pattern: str | None = None) -> TextBlock | None:
+            return next(
+                (block for block, x, _ in cells if left <= x < right and (pattern is None or re.fullmatch(pattern, block.text.strip()))),
+                None,
+            )
+
+        particulars_block = first_in_column(250, 470)
+        cheque_block = first_in_column(470, 630)
+        debit_block = first_in_column(630, 790, _AMOUNT)
+        credit_block = first_in_column(790, 930, _AMOUNT)
+        balance_block = first_in_column(1000, 1150, _AMOUNT)
+        channel_block = first_in_column(1150, 1280)
+        description_block = first_in_column(1280, float("inf"))
+        if debit_block is None and credit_block is None:
+            layout_codes.append("layout_missing_amount")
+        if balance_block is None:
+            layout_codes.append("layout_missing_balance")
+
+        description_parts = [block.text.strip() for block in (particulars_block, description_block) if block is not None]
+        description = " ".join(description_parts) or None
+        description_provenance_block = description_block or particulars_block
+        field_blocks = {
+            "date": date_block,
+            "description": description_provenance_block,
+            "cheque_no": cheque_block,
+            "debit": debit_block,
+            "credit": credit_block,
+            "balance": balance_block,
+            "channel": channel_block,
+        }
+        transactions.append(
+            BankTransaction(
+                page_number=page.page_number,
+                date=date_block.text.strip(),
+                description=description,
+                cheque_no=cheque_block.text.strip() if cheque_block else None,
+                debit=_amount(debit_block.text.strip()) if debit_block else None,
+                credit=_amount(credit_block.text.strip()) if credit_block else None,
+                balance=_amount(balance_block.text.strip()) if balance_block else None,
+                channel=channel_block.text.strip() if channel_block else None,
+                layout_exception_codes=list(dict.fromkeys(layout_codes)),
+                field_provenance={name: _field_provenance(block) for name, block in field_blocks.items() if block is not None},
+                evidence=[cell[0].text.strip() for cell in sorted(cells, key=lambda cell: cell[1])],
+            )
+        )
+    field_provenance = {
+        name: _field_provenance(block)
+        for name, block in (
+            ("account_number", account_block if account_match else None),
+            ("period_start", period_block if period_match else None),
+            ("period_end", period_block if period_match else None),
+            ("opening_balance", opening_block),
+        )
+        if block is not None
+    }
+    document = StatementDocument(
+        data=BankStatementData(
+            bank=bank,
+            account_number=account_match.group(1) if account_match else None,
+            period_start=period_match.group(1) if period_match else None,
+            period_end=period_match.group(2) if period_match else None,
+            opening_balance=_amount(opening_block.text.strip()) if opening_block else None,
+            field_provenance=field_provenance,
+            transactions=transactions,
+        ),
+        warnings=[] if transactions else ["no_statement_transactions_extracted"],
+    )
+    if evaluate and _apply_transaction_evaluation(document.data, ocr_confidence_thresholds=ocr_confidence_thresholds):
         document.warnings.append("transaction_review_required")
     return document
 
@@ -443,6 +581,14 @@ def extract_bank_statement_layout(
     bank = detect_bank_header(pages)
     if _layout_profile(bank) is SCB_LAYOUT_PROFILE:
         return _extract_scb_layout(
+            pages[0],
+            rows,
+            bank,
+            evaluate=evaluate,
+            ocr_confidence_thresholds=ocr_confidence_thresholds,
+        )
+    if _layout_profile(bank) is BBL_LAYOUT_PROFILE:
+        return _extract_bbl_layout(
             pages[0],
             rows,
             bank,
