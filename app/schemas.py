@@ -24,6 +24,7 @@ class ResponseType(str, Enum):
 class ResponseSchema(str, Enum):
     raw_ocr = "raw_ocr"
     tax_invoice_v1 = "tax_invoice_v1"
+    bank_statement_v1 = "bank_statement_v1"
 
 
 class Point(BaseModel):
@@ -78,7 +79,7 @@ class StructuredDocument(BaseModel):
     schema_version: str = "1.0"
     extraction_status: Literal["not_available", "partial", "completed"] = "not_available"
     document_type: DocumentType
-    data: TaxInvoiceData | None = None
+    data: Any | None = None
     field_quality: dict[str, FieldQuality] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
 
