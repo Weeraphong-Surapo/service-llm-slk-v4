@@ -40,7 +40,18 @@ class BankTransaction(BaseModel):
     evidence: list[str] = Field(default_factory=list)
 
 
+class BankMetadata(BaseModel):
+    code: str | None = None
+    name: str | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    source: str | None = None
+    evidence: str | None = None
+    bounding_box: Any | None = None
+    review_required: bool = True
+
+
 class BankStatementData(BaseModel):
+    bank: BankMetadata = Field(default_factory=BankMetadata)
     account_number: str | None = None
     period_start: str | None = None
     period_end: str | None = None
@@ -74,6 +85,54 @@ def _field_provenance(block: TextBlock) -> dict[str, Any]:
         "evidence": block.text,
         "bbox": block.bounding_box.model_dump(),
     }
+
+
+_BANK_ALIASES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("KBANK", "Kasikornbank", ("kbank", "kasikornbank", "ธนาคารกสิกรไทย")),
+    ("SCB", "Siam Commercial Bank", ("scb", "siam commercial bank", "ธนาคารไทยพาณิชย์")),
+    ("BBL", "Bangkok Bank", ("bbl", "bangkok bank", "ธนาคารกรุงเทพ")),
+    ("KTB", "Krungthai Bank", ("ktb", "krungthai bank", "ธนาคารกรุงไทย")),
+    ("BAY", "Bank of Ayudhya", ("bay", "bank of ayudhya", "krungsri", "ธนาคารกรุงศรีอยุธยา")),
+)
+
+
+def _normalise_bank_text(text: str) -> str:
+    return re.sub(r"[^a-z0-9ก-๙]", "", text.casefold())
+
+
+def _matches_bank_alias(text: str, alias: str) -> bool:
+    if alias in {"kbank", "scb", "bbl", "ktb", "bay"}:
+        return re.search(rf"(?<![a-z0-9]){alias}(?![a-z0-9])", text.casefold()) is not None
+    return _normalise_bank_text(alias) in _normalise_bank_text(text)
+
+
+def detect_bank_header(pages: list[PageResult]) -> BankMetadata:
+    """Identify a bank only from a matching OCR block in the first-page header."""
+    if not pages:
+        return BankMetadata()
+    first_page = pages[0]
+    transaction_ys = [
+        min(point.y for point in block.bounding_box.points)
+        for block in first_page.text_blocks
+        if min(point.x for point in block.bounding_box.points) < 260
+        and re.fullmatch(_DATE, block.text.strip())
+    ]
+    header_bottom = min(transaction_ys) if transaction_ys else float("inf")
+    for block in first_page.text_blocks:
+        if min(point.y for point in block.bounding_box.points) >= header_bottom:
+            continue
+        for code, name, aliases in _BANK_ALIASES:
+            if any(_matches_bank_alias(block.text, alias) for alias in aliases):
+                return BankMetadata(
+                    code=code,
+                    name=name,
+                    confidence=block.confidence,
+                    source="ocr",
+                    evidence=block.text,
+                    bounding_box=block.bounding_box,
+                    review_required=False,
+                )
+    return BankMetadata()
 
 
 def _apply_transaction_evaluation(
@@ -187,10 +246,12 @@ def extract_bank_statement(pages: list[PageResult]) -> StatementDocument:
             )
         )
     warnings = []
+    bank = detect_bank_header(pages)
     if not transactions:
         warnings.append("no_statement_transactions_extracted")
     return StatementDocument(
         data=BankStatementData(
+            bank=bank,
             account_number=account_number,
             period_start=period_match.group(1) if period_match else None,
             period_end=period_match.group(2) if period_match else None,
@@ -219,6 +280,7 @@ def extract_bank_statement_layout(
         closing_document = next((document.data for document in reversed(documents) if document.data.closing_balance is not None), None)
         document = StatementDocument(
             data=BankStatementData(
+                bank=detect_bank_header(pages),
                 account_number=first.account_number,
                 period_start=first.period_start,
                 period_end=first.period_end,
@@ -230,7 +292,7 @@ def extract_bank_statement_layout(
                 },
                 transactions=[transaction for document in documents for transaction in document.data.transactions],
             ),
-            warnings=[warning for document in documents for warning in document.warnings],
+            warnings=list(dict.fromkeys(warning for document in documents for warning in document.warnings)),
         )
         if evaluate and _apply_transaction_evaluation(
             document.data, ocr_confidence_thresholds=ocr_confidence_thresholds
@@ -330,8 +392,11 @@ def extract_bank_statement_layout(
             field_provenance=field_provenance,
             evidence=evidence,
         ))
+    bank = detect_bank_header(pages)
+    warnings = [] if transactions else ["no_statement_transactions_extracted"]
     document = StatementDocument(
         data=BankStatementData(
+            bank=bank,
             account_number=account,
             period_start=period_match.group(1) if period_match else None,
             period_end=period_match.group(2) if period_match else None,
@@ -344,7 +409,7 @@ def extract_bank_statement_layout(
             },
             transactions=transactions,
         ),
-        warnings=[] if transactions else ["no_statement_transactions_extracted"],
+        warnings=warnings,
     )
     if evaluate and _apply_transaction_evaluation(
         document.data, ocr_confidence_thresholds=ocr_confidence_thresholds
@@ -384,7 +449,7 @@ def extract_bank_statement_hybrid(
         observability.add_stage_duration("layout", time.perf_counter() - layout_started)
     first = next(
         (document.data for document in page_documents if document.data.account_number or document.data.period_start),
-        BankStatementData(),
+        page_documents[0].data if page_documents else BankStatementData(),
     )
     transactions: list[BankTransaction] = []
     warnings = [warning for document in page_documents for warning in document.warnings]
@@ -430,6 +495,7 @@ def extract_bank_statement_hybrid(
     opening_document = next((document.data for document in page_documents if document.data.opening_balance is not None), None)
     closing_document = next((document.data for document in reversed(page_documents) if document.data.closing_balance is not None), None)
     data = BankStatementData(
+        bank=first.bank,
         account_number=first.account_number,
         period_start=first.period_start,
         period_end=first.period_end,
