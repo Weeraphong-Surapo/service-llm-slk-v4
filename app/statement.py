@@ -35,8 +35,27 @@ class StatementDocument:
     warnings: list[str]
 
 
+@dataclass(frozen=True)
+class TransactionRowCrop:
+    page_number: int
+    y_start: float
+    y_end: float
+
+
 def _amount(value: str) -> float:
     return float(value.replace(",", ""))
+
+
+def transaction_row_crops(page: PageResult) -> list[TransactionRowCrop]:
+    starts = sorted(
+        min(point.y for point in block.bounding_box.points)
+        for block in page.text_blocks
+        if min(point.x for point in block.bounding_box.points) < 260 and re.fullmatch(_DATE, block.text.strip())
+    )
+    return [
+        TransactionRowCrop(page.page_number, y, starts[index + 1])
+        for index, y in enumerate(starts[:-1])
+    ] + ([TransactionRowCrop(page.page_number, starts[-1], float("inf"))] if starts else [])
 
 
 def _header_value(lines: list[str], label: str) -> str | None:
