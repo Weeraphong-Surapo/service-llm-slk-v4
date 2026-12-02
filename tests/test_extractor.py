@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.extractor import extract_tax_invoice, sanitize_financial_data
+from app.extractor import _items, extract_tax_invoice, sanitize_financial_data
 from app.schemas import BoundingBox, PageResult, Point, TextBlock
 
 
@@ -154,3 +154,38 @@ def test_sanitize_removes_stale_item_conflict_after_reconciled_llm_items():
 
     assert data.items
     assert "item_total_conflict" not in warnings
+
+
+def test_layout_items_keep_direct_amount_when_unit_price_and_discount_share_a_block():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        return TextBlock(
+            text=text,
+            confidence=0.99,
+            bounding_box=BoundingBox(
+                points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]
+            ),
+        )
+
+    blocks = [
+        block("Description", 358, 900),
+        block("Super Assilex Sky", 358, 970),
+        block("125.00", 973, 970),
+        block("38.00 10%", 1233, 970),
+        block("4,275.00", 1528, 970),
+        block("SUB TOTAL", 1340, 1740),
+    ]
+    page = PageResult(
+        page_number=1,
+        extracted_text="\n".join(item.text for item in blocks),
+        text_blocks=blocks,
+        bounding_boxes=[item.bounding_box for item in blocks],
+        confidence=0.99,
+    )
+
+    items = _items([page])
+
+    assert len(items) == 1
+    assert items[0].description == "Super Assilex Sky"
+    assert items[0].quantity == 125
+    assert items[0].unit_price is None
+    assert items[0].amount == 4275

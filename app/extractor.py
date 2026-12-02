@@ -254,7 +254,7 @@ def _items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
         )
         candidates = [(text, y, x) for text, y, x in blocks if header[1] < y < end_y]
         for description, description_y, description_x in candidates:
-            if _number(description) is not None or any(
+            if _number(description) is not None or re.fullmatch(r"\d[\d,.]*(?:\s+\d+%?)?", description) or any(
                 label in description for label in ("ผู้รับของ", "ผู้รับสินค้า", "ภาษีมูลค่าเพิ่ม", "จำนวนเงิน")
             ) or description in {
                 "จำนวน", "หน่วยละ", "จำนวนเงิน", "ราคา", "ส่วนลด", "VAT", "WHT"
@@ -270,10 +270,10 @@ def _items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
                 and (value := _number(text)) is not None
             ]
             row_numbers.sort(key=lambda item: item[1])
-            if len(row_numbers) < 3:
+            if not row_numbers:
                 continue
-            quantity = row_numbers[0][0] if row_numbers[0][0] <= 100 else None
-            unit_price = row_numbers[1][0] if quantity is not None else row_numbers[0][0]
+            quantity = row_numbers[0][0] if len(row_numbers) >= 2 and row_numbers[0][0] <= 10000 else None
+            unit_price = row_numbers[1][0] if quantity is not None and len(row_numbers) >= 3 else None
             items.append(
                 TaxInvoiceItem(
                     description=description,
