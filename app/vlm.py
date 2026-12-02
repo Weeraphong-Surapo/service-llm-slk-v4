@@ -4,6 +4,14 @@ import base64
 import json
 import urllib.request
 
+from PIL import Image
+
+
+def crop_transaction_row(image: Image.Image, y_start: float, y_end: float) -> Image.Image:
+    top = max(0, round(y_start))
+    bottom = min(image.height, round(y_end))
+    return image.crop((0, top, image.width, max(top + 1, bottom)))
+
 
 class LocalVisionExtractor:
     def __init__(self, base_url: str, model: str, timeout_seconds: int = 90):
