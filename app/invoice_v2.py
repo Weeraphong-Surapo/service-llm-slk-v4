@@ -443,13 +443,19 @@ def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Owner=None,prompt:Prompt=
     finally:gate.release()
 
 
-@app.post('/api/v2/extract',response_model=CustomResult,summary='General document OCR by prompt (no invoice routing)')
+@app.post('/api/v2/extract',response_model=CustomResult|dict|list,summary='Prompt-first OCR; optional typed output structure for nested JSON')
 def extract_general(file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=8000)]):
     if not prompt.strip():raise HTTPException(422,'prompt_required')
     if not gate.acquire(blocking=False):raise HTTPException(429,'v2_busy')
     try:
         raw=file.file.read(MAX_BYTES+1)
         if len(raw)>MAX_BYTES:raise HTTPException(413,'upload_too_large')
+        from app.v2_shaped_extract import requested_shape, extract_shaped
+        try:shape=requested_shape(prompt)
+        except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
+        if shape:
+            try:return extract_shaped(raw,*shape,images,transcribe,chat)
+            except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
         return process_raw(raw,None,prompt.strip(),generic=True)
     finally:gate.release()
 
