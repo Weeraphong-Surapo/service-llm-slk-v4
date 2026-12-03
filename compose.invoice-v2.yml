@@ -1,10 +1,10 @@
 services:
   invoice-v2:
-    image: ocr-engine-service:a13c713
+    image: ocr-engine-service:8b9df31
     pull_policy: never
     command: ['uvicorn', 'app.invoice_v2:app', '--host', '0.0.0.0', '--port', '8012', '--workers', '1']
     ports: ['127.0.0.1:8012:8012']
-    volumes: ['./app/invoice_v2.py:/service/app/invoice_v2.py:ro']
+
     environment:
       V2_OLLAMA_URL: http://ollama:11434
     networks: [ocr_models]
