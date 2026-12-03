@@ -3,6 +3,7 @@ import base64
 import html
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -11,7 +12,7 @@ import time
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Annotated, Literal
 from urllib.request import Request, urlopen
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import pymupdf
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -217,11 +218,28 @@ def chat(model, img, messages, schema=None, *, extended=False):
         body['options'].update(num_ctx=16384,num_predict=8192)
     url=os.getenv('V2_OLLAMA_URL','http://ollama:11434').rstrip('/')+'/api/chat'
     try:
-        with urlopen(Request(url,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'}),timeout=180) as resp:result=json.load(resp)
+        req=Request(url,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+        for attempt in (1,2):
+            try:
+                with urlopen(req,timeout=180) as resp:result=json.load(resp)
+                break
+            except HTTPError as exc:
+                code=exc.code
+                exc.close()
+                logging.getLogger(__name__).warning('v2 Ollama HTTP %d model=%s attempt=%d',code,model,attempt)
+                if code in (500,502) and attempt==1:
+                    time.sleep(1);continue
+                if code==404:raise HTTPException(503,'v2_model_not_found') from exc
+                if code in (429,503):raise HTTPException(503,'v2_model_busy') from exc
+                if code in (408,504):raise HTTPException(504,'v2_model_timeout') from exc
+                raise HTTPException(502,'v2_model_inference_failed') from exc
         if result.get('done_reason')=='length':raise OutputLimit()
         if not result.get('done'):raise ValueError('unfinished')
         return result['message']['content']
-    except (TimeoutError,URLError) as exc:raise HTTPException(503,'v2_model_unavailable') from exc
+    except TimeoutError as exc:raise HTTPException(504,'v2_model_timeout') from exc
+    except URLError as exc:
+        if isinstance(exc.reason,TimeoutError):raise HTTPException(504,'v2_model_timeout') from exc
+        raise HTTPException(503,'v2_model_unavailable') from exc
     except (ValueError,KeyError) as exc:raise HTTPException(502,'v2_incomplete_model_output') from exc
 
 
