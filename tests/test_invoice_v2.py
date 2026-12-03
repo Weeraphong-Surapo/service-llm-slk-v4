@@ -9,7 +9,11 @@ def sample():
 
 
 def test_split_keeps_printed_value_and_ids():
-    d=v.finalize(v.Candidate.model_validate(sample()),1,'0105550090936','IV1 01/01/2569 A 0125563025852 00000 B 0105550090936 fuel 1 1,070.00 VAT 7% 1,000.00 70.00')
+    d=v.finalize(v.Candidate.model_validate(sample()),1,'0105550090936','''IV1 01/01/2569
+Seller: A Tax ID: 0125563025852 Branch code: 00000
+Buyer: B Tax ID: 0105550090936
+<table><tr><td>Description</td><td>Quantity</td><td>Amount</td></tr><tr><td>fuel</td><td>1</td><td>1,070.00</td></tr><tr><td>VAT 7%</td><td>70.00</td></tr></table>
+Subtotal 1,000.00''')
     assert d.items[0].amount==1070 and d.items[0].net_amount==1000 and d.items[0].line_vat_amount==70
     assert d.seller.branch_code=='00000' and d.doc_type=='tax_invoice_buy'
     assert 'buyer.branch_code:missing' in d.warnings
@@ -18,7 +22,7 @@ def test_split_keeps_printed_value_and_ids():
 def test_unknown_basis_and_owner_never_invent():
     x=sample(); x['items'][0]['vat_basis']='unknown'; x['items'][0]['description']=None
     d=v.finalize(v.Candidate.model_validate(x),1,None,'1,070.00')
-    assert d.items[0].amount is None and d.items[0].net_amount is None and d.doc_type=='unknown' and d.warnings
+    assert d.items==[] and 'no_priced_items_confirmed' in d.warnings and d.doc_type=='unknown'
 
 
 def test_route_serializes_json_and_rejects_invalid_upload(monkeypatch):

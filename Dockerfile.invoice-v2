@@ -1,4 +1,10 @@
 # The validated base already contains FastAPI, Pillow and PyMuPDF.
 FROM ocr-engine-service:a13c713
-COPY --chown=ocr:ocr app/invoice_v2.py /service/app/invoice_v2.py
+USER root
+ARG TESSDATA_REV=87416418657359cb625c412a48b6e1d6d41c29bd
+RUN mkdir -p /opt/v2-tessdata && cd /opt/v2-tessdata && \
+    for f in eng.traineddata tha.traineddata LICENSE; do curl -fsSL --retry 2 "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_REV}/${f}" -o "$f" || exit 1; done && \
+    printf '%s\n' '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  eng.traineddata' '294227cc2d1292b0acb28d61d4115c88252b96d466ca90b417cf4cf0c67bf07c  tha.traineddata' | sha256sum -c -
+USER ocr
+COPY --chown=ocr:ocr app/invoice_v2.py app/v2_*.py /service/app/
 CMD ["uvicorn", "app.invoice_v2:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
