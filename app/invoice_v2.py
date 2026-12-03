@@ -375,6 +375,10 @@ def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Annotated[str|None,Form(p
         prompt:Annotated[str|None,Form(max_length=8000,description='Up to 8,000 characters. Non-empty selects general JSON extraction; does not generate workbooks.')]=None):
     started=time.monotonic()
     prompt=(prompt or '').strip()
+    # A named workbook workflow needs typed invoice rows, not free-form fields.
+    # This endpoint implements only its OCR/source step, never workbook writes.
+    ar_source=bool(re.match(r'''^---\s+name:\s*["']thai-tax-invoice-to-ar-import["'](?=\s|$)''',prompt))
+    if ar_source:prompt=''
     if prompt and owner_tax_id:raise HTTPException(422,'owner_tax_id_invoice_mode_only')
     if owner_tax_id and not valid_id(owner_tax_id):raise HTTPException(422,'invalid_owner_tax_id')
     if not gate.acquire(blocking=False):raise HTTPException(429,'v2_busy')
@@ -396,6 +400,7 @@ def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Annotated[str|None,Form(p
                 docs.append(Document(page=n,doc_type='unknown',number=None,date=None,seller=party,buyer=party,items=[],subtotal_net=None,vat_amount=None,total_amount=None,warnings=['page_extraction_failed',exc.detail]))
                 continue
             docs.append(finalize(candidate,n,owner_tax_id,text))
+            if ar_source:docs[-1].warnings.append('ar_import_source_only: workbook_rules_not_applied; xlsx_not_generated')
         if failures and len(failures)==len(docs):raise HTTPException(502,{'error':'all_pages_failed','pages':[{'page':p,'reason':why} for p,why in failures]})
         cls=CustomResult if prompt else Result
         return cls(documents=docs,page_count=len(docs),processing_time=Timing(**elapsed(time.monotonic()-started)))

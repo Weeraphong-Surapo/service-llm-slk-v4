@@ -18,3 +18,13 @@ def test_custom_prompt_uses_image_not_invoice_schema(monkeypatch):
 def test_whitespace_default_and_prompt_limit(monkeypatch):
     c=TestClient(v.app);r=c.post('/api/v2/ocr',files={'file':('bad.pdf',b'bad')},data={'prompt':'  '});assert r.status_code==422
     r=c.post('/api/v2/ocr',files={'file':('bad.pdf',b'bad')},data={'prompt':'x'*8001});assert r.status_code==422 and isinstance(r.json()['detail'],list)
+
+
+def test_named_ar_export_request_extracts_invoice_source_not_workbook(monkeypatch):
+    from fastapi import HTTPException
+    def reached_invoice(image,owner):raise HTTPException(503,'invoice_pipeline_called')
+    monkeypatch.setattr(v,'images',lambda _:iter([b'page']))
+    monkeypatch.setattr(v,'extract',reached_invoice)
+    monkeypatch.setattr(v,'custom_page',lambda *args:None)
+    r=TestClient(v.app,raise_server_exceptions=False).post('/api/v2/ocr',files={'file':('i.pdf',b'x')},data={'prompt':'--- name: "thai-tax-invoice-to-ar-import" description: "x" --- '+ 'ก'*3000})
+    assert r.status_code==503 and r.json()['detail']=='invoice_pipeline_called'
