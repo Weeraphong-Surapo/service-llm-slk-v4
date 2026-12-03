@@ -1,6 +1,6 @@
 services:
   invoice-v2:
-    image: ocr-engine-service:057b3fd
+    image: ocr-engine-service:fdf2a36
     pull_policy: never
     command: ['uvicorn', 'app.invoice_v2:app', '--host', '0.0.0.0', '--port', '8012', '--workers', '1']
     ports: ['127.0.0.1:8012:8012']
