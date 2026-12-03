@@ -1,0 +1,109 @@
+"""Durable single-device FIFO. Only a holder of the per-job secret can poll."""
+import fcntl
+import hashlib
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from fastapi import HTTPException
+
+MAX_JOBS = 100
+TTL = 86400
+MAX_BYTES = 25 * 1024 * 1024
+LOG = logging.getLogger(__name__)
+
+
+class Queue:
+    def __init__(self, path, gpu_gate, process):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.gate, self.process = gpu_gate, process
+        self.stop, self.wake = threading.Event(), threading.Event()
+        self.io = threading.BoundedSemaphore(4)
+        with self.db() as c:
+            c.execute('PRAGMA journal_mode=WAL')
+            c.execute('''CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, digest TEXT NOT NULL,
+              state TEXT NOT NULL, raw BLOB, owner TEXT, prompt TEXT, result TEXT, error TEXT,
+              ended REAL, attempts INTEGER DEFAULT 0)''')
+            c.execute('CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state)')
+        self.thread = threading.Thread(target=self.worker,daemon=True,name='invoice-gpu-queue')
+        self.thread.start()
+
+    @contextmanager
+    def db(self):
+        with closing(sqlite3.connect(self.path,timeout=30)) as c:
+            c.execute('PRAGMA secure_delete=ON'); c.row_factory=sqlite3.Row
+            with c: yield c
+
+    def close(self):
+        self.stop.set(); self.wake.set(); self.thread.join(timeout=3)
+
+    def submit(self,file,owner,prompt):
+        if file.size is not None and file.size>MAX_BYTES:raise HTTPException(413,'upload_too_large')
+        with self.io, self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if c.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_JOBS:
+                raise HTTPException(429,'v2_queue_full',headers={'Retry-After':'10'})
+            raw=file.file.read(MAX_BYTES+1)
+            if len(raw)>MAX_BYTES:raise HTTPException(413,'upload_too_large')
+            if not raw.startswith((b'%PDF-',b'\x89PNG\r\n\x1a\n',b'\xff\xd8\xff')):raise HTTPException(422,'invalid_document')
+            job=uuid.uuid4().hex; token=secrets.token_urlsafe(32)
+            c.execute("INSERT INTO jobs(id,digest,state,raw,owner,prompt) VALUES(?,?,'queued',?,?,?)",
+                      (job,hashlib.sha256(token.encode()).hexdigest(),raw,owner,prompt))
+        self.wake.set();return {'job_id':job,'token':token,'status_url':'/api/v2/jobs/'+job}
+
+    def status(self,job,authorization):
+        if not authorization or not authorization.startswith('Bearer '):raise HTTPException(404,'job_not_found')
+        digest=hashlib.sha256(authorization[7:].encode()).hexdigest()
+        with self.db() as c:
+            r=c.execute('SELECT state,result,error FROM jobs WHERE id=? AND digest=? AND (ended IS NULL OR ended>?)',(job,digest,time.time()-TTL)).fetchone()
+        if r is None:raise HTTPException(404,'job_not_found')
+        out={'job_id':job,'status':r['state']}
+        for k in ('result','error'):
+            if r[k] is not None:out[k]=json.loads(r[k])
+        return out
+
+    def worker(self):
+        # A second deployment using this volume cannot steal an active job.
+        with self.path.with_suffix('.lock').open('a') as lock:
+            while not self.stop.is_set():
+                try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+                except BlockingIOError:self.stop.wait(.5)
+            else:return
+            with self.db() as c:
+                c.execute("UPDATE jobs SET state='queued' WHERE state='running' AND attempts<2")
+                c.execute("UPDATE jobs SET state='failed',raw=NULL,prompt=NULL,owner=NULL,ended=?,error=? WHERE state='running'",(time.time(),json.dumps('worker_interrupted')))
+            gc=0
+            while not self.stop.is_set():
+                try:
+                    with self.db() as c:
+                        if time.monotonic()>=gc:
+                            c.execute('DELETE FROM jobs WHERE ended<?',(time.time()-TTL,)); gc=time.monotonic()+60
+                        head=c.execute("SELECT id FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 1").fetchone()
+                    if head is None:
+                        self.wake.wait(.5);self.wake.clear();continue
+                    if not self.gate.acquire(timeout=.5):continue
+                    try:self.run_job(head[0])
+                    finally:self.gate.release()
+                except sqlite3.Error:
+                    LOG.exception('Queue storage error');self.stop.wait(1)
+
+    def run_job(self,job):
+        with self.db() as c:
+            c.execute("UPDATE jobs SET state='running',attempts=attempts+1 WHERE id=?",(job,))
+            r=c.execute('SELECT raw,owner,prompt FROM jobs WHERE id=?',(job,)).fetchone()
+        try:
+            result=self.process(r['raw'],r['owner'],r['prompt']).model_dump_json();error=None;state='completed'
+        except HTTPException as exc:
+            result=None;error=json.dumps({'status_code':exc.status_code,'detail':exc.detail});state='failed'
+        except Exception:
+            LOG.exception('Queue job processing failed');result=None;error=json.dumps('internal_error');state='failed'
+        with self.db() as c:
+            c.execute('UPDATE jobs SET state=?,ended=?,result=?,error=?,raw=NULL,owner=NULL,prompt=NULL WHERE id=?',(state,time.time(),result,error,job))

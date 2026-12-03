@@ -11,6 +11,9 @@ import threading
 import time
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Annotated, Literal
+from contextlib import asynccontextmanager
+from fastapi import Header, Response
+from app.v2_queue import Queue, MAX_BYTES
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
@@ -315,7 +318,20 @@ def extract(image,owner):
     return c,text
 
 
-app=FastAPI(title='Invoice OCR v2 (review)',version='2.0');gate=threading.BoundedSemaphore(1)
+gate=threading.BoundedSemaphore(1)
+
+
+@asynccontextmanager
+async def lifespan(api):
+    path=os.getenv('V2_QUEUE_DB')
+    queue=Queue(path,gate,process_raw) if path else None
+    api.state.queue=queue
+    try:yield
+    finally:
+        if queue:queue.close()
+
+
+app=FastAPI(title='Invoice OCR v2 (review)',version='2.0',lifespan=lifespan)
 
 
 def images(raw):
@@ -370,10 +386,7 @@ def custom_page(image,prompt,page):
     return CustomPage(**result.model_dump(),page=page)
 
 
-@app.post('/api/v2/ocr',response_model=Result|CustomResult)
-def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Annotated[str|None,Form(pattern=r'^[0-9]{13}$')]=None,
-        prompt:Annotated[str|None,Form(max_length=8000,description='Up to 8,000 characters. Non-empty selects general JSON extraction; does not generate workbooks.')]=None):
-    started=time.monotonic()
+def input_mode(owner_tax_id,prompt):
     prompt=(prompt or '').strip()
     # A named workbook workflow needs typed invoice rows, not free-form fields.
     # This endpoint implements only its OCR/source step, never workbook writes.
@@ -381,10 +394,13 @@ def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Annotated[str|None,Form(p
     if ar_source:prompt=''
     if prompt and owner_tax_id:raise HTTPException(422,'owner_tax_id_invoice_mode_only')
     if owner_tax_id and not valid_id(owner_tax_id):raise HTTPException(422,'invalid_owner_tax_id')
-    if not gate.acquire(blocking=False):raise HTTPException(429,'v2_busy')
+    return prompt,ar_source
+
+
+def process_raw(raw,owner_tax_id,prompt):
+    started=time.monotonic()
+    prompt,ar_source=input_mode(owner_tax_id,prompt)
     try:
-        raw=file.file.read(25*1024**2+1)
-        if len(raw)>25*1024**2:raise HTTPException(413,'upload_too_large')
         docs=[]; failures=[]
         for n,img in enumerate(images(raw),1):
             try:
@@ -405,4 +421,38 @@ def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Annotated[str|None,Form(p
         cls=CustomResult if prompt else Result
         return cls(documents=docs,page_count=len(docs),processing_time=Timing(**elapsed(time.monotonic()-started)))
     except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
+
+
+Owner=Annotated[str|None,Form(pattern=r'^[0-9]{13}$')]
+Prompt=Annotated[str|None,Form(max_length=8000)]
+
+
+@app.post('/api/v2/ocr',response_model=Result|CustomResult)
+def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Owner=None,prompt:Prompt=None):
+    input_mode(owner_tax_id,prompt)
+    if not gate.acquire(blocking=False):raise HTTPException(429,'v2_busy')
+    try:
+        raw=file.file.read(MAX_BYTES+1)
+        if len(raw)>MAX_BYTES:raise HTTPException(413,'upload_too_large')
+        return process_raw(raw,owner_tax_id,prompt)
     finally:gate.release()
+
+
+def queue_service():
+    q=getattr(app.state,'queue',None)
+    if q is None or not q.thread.is_alive():raise HTTPException(503,'v2_queue_unavailable')
+    return q
+
+
+@app.post('/api/v2/jobs',status_code=202)
+def submit_job(response:Response,file:Annotated[UploadFile,File()],owner_tax_id:Owner=None,prompt:Prompt=None):
+    input_mode(owner_tax_id,prompt)
+    receipt=queue_service().submit(file,owner_tax_id,prompt)
+    response.headers['Cache-Control']='no-store';response.headers['Location']=receipt['status_url']
+    return receipt
+
+
+@app.get('/api/v2/jobs/{job_id}')
+def job_status(job_id:str,response:Response,authorization:Annotated[str|None,Header()]=None):
+    response.headers['Cache-Control']='no-store'
+    return queue_service().status(job_id,authorization)

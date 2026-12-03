@@ -1,6 +1,7 @@
 # The validated base already contains FastAPI, Pillow and PyMuPDF.
 FROM ocr-engine-service:a13c713
 USER root
+RUN install -d -o ocr -g ocr -m 0700 /var/lib/invoice-queue
 ARG TESSDATA_REV=87416418657359cb625c412a48b6e1d6d41c29bd
 RUN mkdir -p /opt/v2-tessdata && cd /opt/v2-tessdata && \
     for f in eng.traineddata tha.traineddata LICENSE; do curl -fsSL --retry 2 "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_REV}/${f}" -o "$f" || exit 1; done && \
