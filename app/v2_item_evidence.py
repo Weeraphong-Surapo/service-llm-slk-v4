@@ -260,7 +260,12 @@ def _reader_conflicts(rows, candidates):
 
 
 def _header(cells, spans):
-    roles = tuple(_ROLES.get(_key(c)) for c in cells)
+    def role(cell):
+        if direct:=_ROLES.get(_key(cell)):return direct
+        pair=re.fullmatch(r'([ก-๙ ]+)\s+([a-zA-Z .]+)',cell)
+        if pair and _ROLES.get(_key(pair[1]))==_ROLES.get(_key(pair[2])):return _ROLES.get(_key(pair[1]))
+        return None
+    roles = tuple(role(c) for c in cells)
     if (len(cells) == 3 and roles[1:] == ('quantity', 'amount')
             and re.fullmatch(r'ราคา.{0,8}ปลีก(?:ต่อ.{1,6}|.{1,8})', cells[0])):
         roles = ('unit_price', *roles[1:])
@@ -309,7 +314,9 @@ def _typed_row(header, cells, spans):
         price, amount = _number(fields['unit_price']), _number(fields['amount'])
         row = _line(desc, _fuel_volume(fields['quantity'], price, amount), price, amount)
     else:
-        row = _line(desc, *(_number(fields.get(r, '')) for r in ('quantity', 'unit_price', 'amount')))
+        qty=re.sub(r'\s+(?:ชิ้น|ชุด|กล่อง|pcs?\.?)$', '',fields.get('quantity',''), flags=re.I)
+        row = _line(desc, _number(qty), _number(fields.get('unit_price','')), _number(fields.get('amount','')))
+        if fields.get('amount')=='แถม' and fields.get('unit_price')=='แถม':return ItemEvidence(row,header[0],source,['printed_free_item'])
     return ItemEvidence(row, header[0], source)
 
 
