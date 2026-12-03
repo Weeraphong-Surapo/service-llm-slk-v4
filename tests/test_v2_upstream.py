@@ -22,6 +22,17 @@ def test_transient_500_recovers(monkeypatch):
     calls,run=invoke(monkeypatch,[500,'ok']);assert run()=='ok';assert len(calls)==2
 
 
+def test_token_repeat_retries_reader_with_smaller_image(monkeypatch):
+    im=v.Image.new('RGB',(2054,2904),'white'); buf=io.BytesIO();im.save(buf,format='PNG');sizes=[]
+    def simulate(req,timeout):
+        msg=json.loads(req.data)['messages'][-1]; sizes.append(v.Image.open(io.BytesIO(v.base64.b64decode(msg['images'][0]))).size)
+        if len(sizes)==1:raise HTTPError(req.full_url,500,'upstream',{},io.BytesIO(b'{"error":"prediction aborted, token repeat limit reached"}'))
+        return io.BytesIO(b'{"done":true,"done_reason":"stop","message":{"content":"ok"}}')
+    monkeypatch.setattr(v,'urlopen',simulate)
+    assert v.transcribe(v.base64.b64encode(buf.getvalue()).decode())=='ok'
+    assert sizes[0]==im.size and max(sizes[1])<=1800 and len(sizes)==2
+
+
 @pytest.mark.parametrize('events,status,detail', [([500,500],502,'v2_model_inference_failed'),([404],503,'v2_model_not_found'),([TimeoutError()],504,'v2_model_timeout'),([URLError('offline')],503,'v2_model_unavailable')])
 def test_failure_is_bounded_and_classified(monkeypatch,events,status,detail):
     calls,run=invoke(monkeypatch,events)

@@ -225,8 +225,16 @@ def chat(model, img, messages, schema=None, *, extended=False):
                 break
             except HTTPError as exc:
                 code=exc.code
+                repeat=code==500 and b'token repeat limit reached' in exc.read(2048).lower()
                 exc.close()
                 logging.getLogger(__name__).warning('v2 Ollama HTTP %d model=%s attempt=%d',code,model,attempt)
+                if repeat:
+                    if attempt==2:raise HTTPException(502,'v2_model_repetition') from exc
+                    with Image.open(io.BytesIO(base64.b64decode(img))) as source:
+                        source.thumbnail((1800,1800)); buf=io.BytesIO();source.save(buf,format='PNG')
+                    messages[-1]['images']=[base64.b64encode(buf.getvalue()).decode('ascii')]
+                    req=Request(url,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+                    continue
                 if code in (500,502) and attempt==1:
                     time.sleep(1);continue
                 if code==404:raise HTTPException(503,'v2_model_not_found') from exc
