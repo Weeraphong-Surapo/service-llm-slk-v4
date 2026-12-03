@@ -1,48 +1,26 @@
 services:
+  # Keep the service name and internal port used by the existing Coolify domain.
   ocr-api:
     platform: linux/amd64
-    # Build and tag this image outside the Coolify runtime deploy. This keeps
-    # the 2.87 GB Paddle GPU wheel out of normal redeploys.
-    image: ocr-engine-service:a13c713
+    image: ocr-engine-service:302097f
     pull_policy: never
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
+    expose: ['8000']
     environment:
-      OCR_DEVICE: ${OCR_DEVICE:-gpu:0}
-      OCR_INFERENCE_CONCURRENCY: ${OCR_INFERENCE_CONCURRENCY:-1}
-      OCR_RENDER_DPI: ${OCR_RENDER_DPI:-200}
-      OCR_MAX_PAGES: ${OCR_MAX_PAGES:-20}
-      LLM_ENABLED: ${LLM_ENABLED:-false}
-      # The Ollama service is on the external Typhoon LLM network below.
-      LLM_BASE_URL: http://ollama:11434/v1
-      LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b}
-      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-30}
-    ports:
-      - "${OCR_PORT:-8003}:8000"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    gpus: all
-    shm_size: "2gb"
-    volumes:
-      - paddle-model-cache:/home/ocr/.paddlex
+      V2_OLLAMA_URL: http://ollama:11434
     networks:
       - default
       - typhoon-llm
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/v1/health | grep -q '\"model_ready\":true'"]
-      interval: 30s
-      timeout: 10s
-      start_period: 180s
-      retries: 5
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:8000/openapi.json']
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     deploy:
       resources:
         limits:
-          memory: 12g
-
-volumes:
-  paddle-model-cache:
+          memory: 4g
 
 networks:
   typhoon-llm:
