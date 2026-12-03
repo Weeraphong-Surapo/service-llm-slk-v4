@@ -158,6 +158,132 @@ def test_prefers_same_row_invoice_number_over_later_reference_number():
     assert data.invoice_number == "PRMV-001-2605-2-478890"
 
 
+def test_extracts_fuel_tax_summary_from_noisy_layout_rows():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        return TextBlock(
+            text=text,
+            confidence=0.99,
+            bounding_box=BoundingBox(
+                points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]
+            ),
+        )
+
+    blocks = [
+        block("HI DIESEL S", 300, 1050),
+        block("รามทังสิน", 610, 1170),
+        block("2,000.00", 880, 1171),
+        block("ภาษีมูลด่าเพิม 7.00%", 593, 1204),
+        block("130.84", 1000, 1215),
+        block("มูลด่าก่อนภาษี", 593, 1245),
+        block("1,869.16", 971, 1256),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(x.text for x in blocks), text_blocks=blocks, bounding_boxes=[x.bounding_box for x in blocks])
+
+    data = extract_tax_invoice([page]).data
+
+    assert data is not None
+    assert data.subtotal == 1869.16
+    assert data.vat_amount == 130.84
+    assert data.grand_total == 2000.0
+
+
+def test_extracts_fuel_receipt_summary_by_layout_when_labels_are_unreadable():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        return TextBlock(
+            text=text,
+            confidence=0.99,
+            bounding_box=BoundingBox(
+                points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]
+            ),
+        )
+
+    blocks = [
+        block("HID1ESELS2841,34.99B/L", 620, 1017),
+        block("1,200.00", 925, 1012),
+        block("มูลคาสันคา : 1,121:50", 780, 1050),
+        block("ภาษินูลคาเพิม7% :", 715, 1083),
+        block("78.50", 961, 1080),
+        block("รามเป็นเงิน:1,200.00", 782, 1118),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(x.text for x in blocks), text_blocks=blocks, bounding_boxes=[x.bounding_box for x in blocks])
+
+    data = extract_tax_invoice([page]).data
+
+    assert data is not None
+    assert data.subtotal == 1121.5
+    assert data.vat_amount == 78.5
+    assert data.grand_total == 1200.0
+
+
+def test_extracts_insurance_invoice_summary_from_layout_labels():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        return TextBlock(
+            text=text,
+            confidence=0.99,
+            bounding_box=BoundingBox(
+                points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]
+            ),
+        )
+
+    blocks = [
+        block("TAX INVOICE", 740, 319),
+        block("รวมเงิน", 1089, 511),
+        block("47,426.00 บาท", 1367, 523),
+        block("ภาษีมูลคาเพิ่ม", 1067, 579),
+        block("3,319.82 ชราท", 1378, 585),
+        block("รวมเป็นเงิน", 1075, 632),
+        block("50,745.82 บาท", 1365, 647),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(x.text for x in blocks), text_blocks=blocks, bounding_boxes=[x.bounding_box for x in blocks])
+
+    data = extract_tax_invoice([page]).data
+
+    assert data is not None
+    assert data.subtotal == 47426.0
+    assert data.vat_amount == 3319.82
+    assert data.grand_total == 50745.82
+
+
+def test_extracts_fuel_receipt_top_right_identifier_without_label():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        return TextBlock(
+            text=text,
+            confidence=0.99,
+            bounding_box=BoundingBox(
+                points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]
+            ),
+        )
+
+    blocks = [block("T12607-02760", 873, 474), block("Hi Diesel 32.662L,36.74B/L", 583, 1000)]
+    page = PageResult(page_number=1, extracted_text="\n".join(x.text for x in blocks), text_blocks=blocks, bounding_boxes=[x.bounding_box for x in blocks])
+
+    data = extract_tax_invoice([page]).data
+
+    assert data is not None
+    assert data.invoice_number == "T12607-02760"
+
+
+def test_extracts_fuel_line_item_from_shared_layout_row():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        return TextBlock(
+            text=text,
+            confidence=0.99,
+            bounding_box=BoundingBox(
+                points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]
+            ),
+        )
+
+    blocks = [block("Hi Diesel 32.662L,36.74B/L", 583, 1000), block("1,200.00", 925, 996)]
+    page = PageResult(page_number=1, extracted_text="\n".join(x.text for x in blocks), text_blocks=blocks, bounding_boxes=[x.bounding_box for x in blocks])
+
+    data = extract_tax_invoice([page]).data
+
+    assert data is not None
+    assert len(data.items) == 1
+    assert data.items[0].description == "Hi Diesel 32.662L,36.74B/L"
+    assert data.items[0].amount == 1200.0
+
+
 def test_extracts_grand_total_with_ocr_punctuation_artifact():
     result = extract_tax_invoice(
         [_page(["รวมเป็นเงิน", "7,000.00 บาท", "ภาษีมูลค่าเพิ่ม 7%", "490.00 บาท", "จำนวนเงินรวมทั้งสิ้น", "7.,490.00 บาn"])]

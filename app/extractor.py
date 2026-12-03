@@ -23,8 +23,14 @@ def _number(value: str) -> float | None:
         return None
 
 
+def _money_in_text(value: str) -> float | None:
+    normalized = re.sub(r"(?<=\d)[:-](?=\d{2}(?!\d))", ".", value.replace(".,", ","))
+    match = re.search(r"(?<!\d)([0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2})(?!\d)", normalized)
+    return _number(match.group(1)) if match else None
+
+
 def _numeric_text(value: str) -> float | None:
-    normalized = value.replace(".,", ",")
+    normalized = re.sub(r"(?<=\d)[:-](?=\d{2}(?!\d))", ".", value.replace(".,", ","))
     match = re.fullmatch(rf"\s*({_NUMBER})(?:\s+(?:บาท|บาก|บา[ทn]))?\s*", normalized)
     return _number(match.group(1)) if match else None
 
@@ -182,6 +188,107 @@ def _header_value_from_layout(
     return None
 
 
+def _layout_amount_after_label(pages: list[PageResult], label_pattern: str) -> float | None:
+    """Read an amount in the adjacent right-hand OCR column."""
+    positioned: list[tuple[str, float, float]] = []
+    for page in pages:
+        for block in page.text_blocks:
+            positioned.append(
+                (
+                    block.text.strip(),
+                    min(point.x for point in block.bounding_box.points),
+                    min(point.y for point in block.bounding_box.points),
+                )
+            )
+    for _, label_x, label_y in sorted(
+        (item for item in positioned if re.search(label_pattern, item[0])), key=lambda item: item[2]
+    ):
+        candidates = sorted(
+            (
+                (value, x, y)
+                for text, x, y in positioned
+                if x > label_x and abs(y - label_y) <= 60 and (value := _money_in_text(text)) is not None
+            ),
+            key=lambda item: (abs(item[2] - label_y), item[1] - label_x),
+        )
+        if candidates:
+            return candidates[0][0]
+    return None
+
+
+def _fuel_layout_financials(pages: list[PageResult]) -> tuple[float | None, float | None, float | None]:
+    """Extract fuel-document summary rows when Thai label OCR is degraded."""
+    subtotal = _layout_amount_after_label(pages, r"ก่อนภา")
+    vat_amount = _layout_amount_after_label(pages, r"[ภก]าษ")
+    grand_total = _layout_amount_after_label(pages, r"(?:รวมทัง|รามทัง|ราวแ)")
+    if subtotal is not None and vat_amount is not None and grand_total is not None:
+        return subtotal, vat_amount, grand_total
+
+    positioned: list[tuple[str, float, float]] = []
+    for page in pages:
+        for block in page.text_blocks:
+            positioned.append(
+                (
+                    block.text.strip(),
+                    min(point.x for point in block.bounding_box.points),
+                    min(point.y for point in block.bounding_box.points),
+                )
+            )
+    diesel_rows = [y for text, _, y in positioned if re.search(r"D[1I]ESEL", text, re.IGNORECASE)]
+    if not diesel_rows:
+        return subtotal, vat_amount, grand_total
+
+    def amount_near(target_y: float, min_x: float) -> float | None:
+        candidates = sorted(
+            (
+                (value, y)
+                for text, x, y in positioned
+                if x >= min_x and abs(y - target_y) <= 14 and (value := _money_in_text(text)) is not None
+            ),
+            key=lambda item: abs(item[1] - target_y),
+        )
+        return candidates[0][0] if candidates else None
+
+    item_y = diesel_rows[-1]
+    return (
+        subtotal or amount_near(item_y + 35, 750),
+        vat_amount or amount_near(item_y + 68, 850),
+        grand_total or amount_near(item_y + 100, 750),
+    )
+
+
+def _insurance_layout_financials(pages: list[PageResult]) -> tuple[float | None, float | None, float | None]:
+    text = "\n".join(page.extracted_text for page in pages).upper()
+    if "TAX INVOICE" not in text:
+        return None, None, None
+    return (
+        _layout_amount_after_label(pages, r"^รวมเงิน$"),
+        _layout_amount_after_label(pages, r"ภาษีมูล"),
+        _layout_amount_after_label(pages, r"รวมเป็นเงิน"),
+    )
+
+
+def _fuel_receipt_identifier(pages: list[PageResult]) -> str | None:
+    positioned: list[tuple[str, float, float]] = []
+    for page in pages:
+        for block in page.text_blocks:
+            positioned.append(
+                (
+                    block.text.strip(),
+                    min(point.x for point in block.bounding_box.points),
+                    min(point.y for point in block.bounding_box.points),
+                )
+            )
+    if not any(re.search(r"D[1I]ESEL", text, re.IGNORECASE) for text, _, _ in positioned):
+        return None
+    candidates = [
+        (text, y)
+        for text, x, y in positioned
+        if x >= 850 and y < 700 and re.fullmatch(r"(?:[A-Za-z]{0,2}[0-9]{5,}-[0-9]{3,})", text)
+    ]
+    return min(candidates, key=lambda item: item[1])[0] if candidates else None
+
+
 def _party(lines: list[str], role: str, tax_id: str | None, phone: str | None) -> PartyData:
     if role == "seller":
         label = r"(?:ชื่อ|ซื่อ)ผู้(?:ขาย|าย)"
@@ -333,6 +440,33 @@ def _items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
     return merged
 
 
+def _fuel_items(pages: list[PageResult]) -> list[TaxInvoiceItem]:
+    items: list[TaxInvoiceItem] = []
+    for page in pages:
+        positioned = [
+            (
+                block.text.strip(),
+                min(point.x for point in block.bounding_box.points),
+                min(point.y for point in block.bounding_box.points),
+            )
+            for block in page.text_blocks
+        ]
+        for description, description_x, description_y in positioned:
+            if not re.search(r"D[1I]ESEL", description, re.IGNORECASE) or not re.search(r"B/[L1]", description):
+                continue
+            candidates = sorted(
+                (
+                    (value, x, y)
+                    for text, x, y in positioned
+                    if x > description_x and abs(y - description_y) <= 40 and (value := _money_in_text(text)) is not None
+                ),
+                key=lambda item: (abs(item[2] - description_y), -item[1]),
+            )
+            if candidates:
+                items.append(TaxInvoiceItem(description=description, amount=candidates[0][0]))
+    return items
+
+
 def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> StructuredDocument:
     blocks = _blocks(pages)
     lines = [text for text, _, _ in blocks]
@@ -357,6 +491,7 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
     invoice_number = invoice_number or _first_match(
         r"\b((?:IN|IV|RC|QT)-?[0-9]+(?:/[0-9]+)?)\b", joined
     )
+    invoice_number = invoice_number or _fuel_receipt_identifier(pages)
     subtotal = _value_after_label(
         blocks,
         ("มูลค่ารวมก่อน", "รวมเป็นเงิน", "รวมเป็นเง็น", "มูลค่าที่คำนวณภาษี"),
@@ -369,6 +504,14 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
         blocks,
         ("ยอดรวม", "จำนวนเงินรวมทั้งสิ้น", "จำนวนเงินทั้งสิ้น", "จำนวนเง็นรวมทั้งสิ้น"),
     )
+    insurance_subtotal, insurance_vat_amount, insurance_grand_total = _insurance_layout_financials(pages)
+    if insurance_subtotal is not None and insurance_vat_amount is not None and insurance_grand_total is not None:
+        subtotal, vat_amount, grand_total = insurance_subtotal, insurance_vat_amount, insurance_grand_total
+    else:
+        layout_subtotal, layout_vat_amount, layout_grand_total = _fuel_layout_financials(pages)
+        subtotal = subtotal or layout_subtotal
+        vat_amount = vat_amount or layout_vat_amount
+        grand_total = grand_total or layout_grand_total
     if subtotal is not None and vat_amount is not None:
         expected_total = subtotal + vat_amount
         if grand_total is None or abs(grand_total - expected_total) > 0.02:
@@ -396,7 +539,7 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
             buyer_tax_id,
             _buyer_phone(lines),
         ),
-        items=_items(pages),
+        items=_items(pages) or _fuel_items(pages),
         subtotal=subtotal,
         vat_rate=vat_rate,
         vat_amount=vat_amount,
