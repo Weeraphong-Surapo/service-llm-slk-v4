@@ -1,0 +1,4 @@
+# The validated base already contains FastAPI, Pillow and PyMuPDF.
+FROM ocr-engine-service:a13c713
+COPY --chown=ocr:ocr app/invoice_v2.py /service/app/invoice_v2.py
+CMD ["uvicorn", "app.invoice_v2:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
