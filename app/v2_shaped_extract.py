@@ -60,10 +60,22 @@ def corroborate_invoice(record,text,spatial_words):
         record['copy_status']='COPY' if re.search(r'\bCOPY\b',' '.join(w[4] for w in spatial_words),re.I) else None
 
 
-def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=False,fast=False):
+def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=False,fast=False,adaptive=False):
     out=[]
     audit=[]
-    for page,im in enumerate(images(raw),1):
+    from .v2_adaptive import sources,target_keys,narrow
+    from .v2_local_ocr import words_for
+    pages=sources(raw,images,schema) if adaptive else ((None,im) for im in images(raw))
+    routes=[]
+    for page,(native,im) in enumerate(pages,1):
+        if native is not None:
+            out.append(native);routes.append({'page':page,'route':'native_text','reader_calls':0,'fallback_calls':0});continue
+        if adaptive and (keys:=target_keys(schema)):
+            try:spatial=words_for(im)
+            except (RuntimeError,ValueError,OSError):spatial=([],1,1)
+            record,stats=narrow(im,keys,spatial,transcribe,chat)
+            routes.append({'page':page,**stats});out.append(checked(schema,record));continue
+        routes.append({'page':page,'route':'schema_vision'})
         with Image.open(io.BytesIO(im)) as source:
             source.thumbnail((1800,1800));buf=io.BytesIO();source.save(buf,format='PNG')
         img=base64.b64encode(buf.getvalue()).decode();text=transcribe(img);props=dict(schema['properties']);record={}
@@ -72,6 +84,15 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
             rows=item_cells(text,props['items'])
             if rows is not None:
                 record['items']=rows;del props['items']
+                if adaptive:
+                    from .v2_invoice_regions import adaptive_invoice
+                    try:spatial=words_for(im)
+                    except (RuntimeError,ValueError,OSError):spatial=([],1,1)
+                    projected=adaptive_invoice(im,text,props,rows,spatial,task,chat)
+                    if projected is not None:
+                        meta,entries,calls=projected;record.update(meta);out.append(checked(schema,record));routes[-1].update(route='bilingual_regions',reader_calls=1,fallback_calls=calls)
+                        if include_evidence:audit.append({'page':page,'localized':True,'rows':entries})
+                        continue
         # A long table must not consume the budget for the header or footer.
         groups=[{k:s for k,s in props.items() if s.get('type')!='array'}]+[{k:s} for k,s in props.items() if s.get('type')=='array']
         read_key='_ocr_description_reads'
@@ -93,7 +114,6 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
             except (ValueError,TypeError,RecursionError) as exc:raise HTTPException(502,{'page':page,'reason':'output_schema_mismatch'}) from exc
         spatial=([],1,1); localized=False
         if rows is not None:
-            from .v2_local_ocr import words_for
             from .v2_description import read_column
             try:spatial=words_for(im)
             except (RuntimeError,ValueError,OSError):pass
@@ -126,4 +146,6 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
         if rows is not None:corroborate_invoice(record,text,spatial[0])
         out.append(checked(schema,record))
     result=out[0] if len(out)==1 else out
-    return {'result':result,'description_audit':audit} if include_evidence else result
+    envelope={'result':result,'description_audit':audit}
+    if adaptive:envelope['page_routes']=routes
+    return envelope if include_evidence else result
