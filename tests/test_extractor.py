@@ -79,6 +79,96 @@ def test_extracts_total_when_value_is_before_label_in_ocr_order():
     assert result.data.grand_total == 1000.0
 
 
+def test_extracts_header_values_from_same_row_when_ocr_reading_order_is_interleaved():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        return TextBlock(
+            text=text,
+            confidence=0.99,
+            bounding_box=BoundingBox(
+                points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]
+            ),
+        )
+
+    blocks = [
+        block("เลนที่", 896, 246),
+        block("P12026070129", 1127, 252),
+        block("วันที่", 897, 272),
+        block("เลขประจำตัวผู้เสียภาษี 0125563025852", 159, 289),
+        block("21/07/2026", 1130, 285),
+        block("รวมเป็นเงิน", 1161, 762),
+        block("7,000.00 บาท", 1384, 765),
+        block("ภาษีมูลค่าเพิ่ม 7%", 1091, 804),
+        block("490.00 บาท", 1406, 805),
+        block("จำนวนเงินรวมทั้งสิ้น", 1069, 843),
+        block("7,490.00 บาท", 1386, 851),
+    ]
+    page = PageResult(
+        page_number=1,
+        extracted_text="\n".join(block.text for block in blocks),
+        text_blocks=blocks,
+        bounding_boxes=[block.bounding_box for block in blocks],
+        confidence=0.99,
+    )
+
+    result = extract_tax_invoice([page])
+
+    assert result.data is not None
+    assert result.data.invoice_number == "P12026070129"
+    assert result.data.invoice_date == "21/07/2026"
+    assert result.data.subtotal == 7000.0
+    assert result.data.vat_amount == 490.0
+    assert result.data.grand_total == 7490.0
+
+
+def test_extracts_invoice_number_with_corrupted_label_and_thai_prefix():
+    data = extract_tax_invoice([_page(["เลรุที่ : แ26000012015709"])]).data
+
+    assert data is not None
+    assert data.invoice_number == "แ26000012015709"
+
+
+def test_does_not_treat_thai_description_as_invoice_number():
+    data = extract_tax_invoice([_page(["เละที่ บริษัทผู้ขาย"])]).data
+
+    assert data is not None
+    assert data.invoice_number is None
+
+
+def test_prefers_same_row_invoice_number_over_later_reference_number():
+    def block(text: str, x: float, y: float) -> TextBlock:
+        return TextBlock(
+            text=text,
+            confidence=0.99,
+            bounding_box=BoundingBox(
+                points=[Point(x=x, y=y), Point(x=x + 10, y=y), Point(x=x + 10, y=y + 10), Point(x=x, y=y + 10)]
+            ),
+        )
+
+    blocks = [
+        block("เละที่", 100, 100),
+        block("ใบกำกับภาษี", 100, 130),
+        block("PRMV-001-2605-2-478890", 300, 106),
+        block("กรมธรรม์ประกันภัยเละที่ 001-26-2100-239005", 100, 500),
+    ]
+    page = PageResult(page_number=1, extracted_text="\n".join(x.text for x in blocks), text_blocks=blocks, bounding_boxes=[x.bounding_box for x in blocks])
+
+    data = extract_tax_invoice([page]).data
+
+    assert data is not None
+    assert data.invoice_number == "PRMV-001-2605-2-478890"
+
+
+def test_extracts_grand_total_with_ocr_punctuation_artifact():
+    result = extract_tax_invoice(
+        [_page(["รวมเป็นเงิน", "7,000.00 บาท", "ภาษีมูลค่าเพิ่ม 7%", "490.00 บาท", "จำนวนเงินรวมทั้งสิ้น", "7.,490.00 บาn"])]
+    )
+
+    assert result.data is not None
+    assert result.data.grand_total == 7490.0
+    assert "missing_grand_total" not in result.warnings
+
+
+
 def test_field_quality_marks_missing_values_without_inventing_confidence():
     result = extract_tax_invoice([_page(["ยอดรวม", "1,000"])])
     assert result.field_quality["grand_total"].confidence == 0.2

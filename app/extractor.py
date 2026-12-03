@@ -24,7 +24,8 @@ def _number(value: str) -> float | None:
 
 
 def _numeric_text(value: str) -> float | None:
-    match = re.fullmatch(rf"\s*({_NUMBER})(?:\s+(?:บาท|บาก))?\s*", value)
+    normalized = value.replace(".,", ",")
+    match = re.fullmatch(rf"\s*({_NUMBER})(?:\s+(?:บาท|บาก|บา[ทn]))?\s*", normalized)
     return _number(match.group(1)) if match else None
 
 
@@ -149,6 +150,36 @@ def _blocks(pages: Iterable[PageResult]) -> list[tuple[str, float, float | None]
 def _first_match(pattern: str, text: str, flags: int = 0) -> str | None:
     match = re.search(pattern, text, flags)
     return match.group(1).strip() if match else None
+
+
+def _header_value_from_layout(
+    pages: list[PageResult], label_pattern: str, value_pattern: str
+) -> str | None:
+    """Return a header value beside its label despite OCR's reading order."""
+    positioned: list[tuple[str, float, float]] = []
+    for page in pages:
+        for block in page.text_blocks:
+            positioned.append(
+                (
+                    block.text.strip(),
+                    min(point.x for point in block.bounding_box.points),
+                    min(point.y for point in block.bounding_box.points),
+                )
+            )
+    for _, label_x, label_y in sorted(
+        (item for item in positioned if re.search(label_pattern, item[0])), key=lambda item: item[2]
+    ):
+        candidates = sorted(
+            (
+                (text, x, y)
+                for text, x, y in positioned
+                if x > label_x and abs(y - label_y) <= 35 and re.fullmatch(value_pattern, text)
+            ),
+            key=lambda item: (abs(item[2] - label_y), item[1] - label_x),
+        )
+        if candidates:
+            return candidates[0][0]
+    return None
 
 
 def _party(lines: list[str], role: str, tax_id: str | None, phone: str | None) -> PartyData:
@@ -309,7 +340,20 @@ def extract_tax_invoice(pages: list[PageResult], prompt: str | None = None) -> S
     tax_ids = re.findall(r"(?<!\d)\d{13}(?!\d)", joined)
     phones = re.findall(r"(?<!\d)(0\d(?:[ -]?\d){7,9})(?!\d)", joined)
     date = _first_match(r"วันที่\s*:?\s*([0-9]{1,2}/[0-9]{1,2}/[0-9]{4})", joined)
-    invoice_number = _first_match(r"(?:เลขที่|เลงที|เลที่)\s*([A-Za-z0-9-]+)", joined)
+    date = date or _header_value_from_layout(
+        pages, r"วันที|วันที่", r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}"
+    )
+    invoice_number = _first_match(r"(?:เลขที่|เลงที|เลที่|เลนที่)\s*([A-Za-z0-9-]+)", joined)
+    invoice_number = invoice_number or _header_value_from_layout(
+        pages,
+        r"(?:เลขที่|เล[^\s]{0,3}(?:ที่|ที|ปี))",
+        r"(?:[A-Za-z][A-Za-z0-9/-]{3,}|[ก-๙][0-9][A-Za-z0-9ก-๙/-]{3,}|[0-9][0-9/-]{7,})",
+    )
+    invoice_number = invoice_number or _first_match(
+        r"(?:เลขที่|เล[^\s]{0,3}(?:ที่|ที|ปี))\s*:?\s*("
+        r"(?:[A-Za-z][A-Za-z0-9/-]{3,}|[ก-๙][0-9][A-Za-z0-9ก-๙/-]{3,}|[0-9][0-9/-]{7,}))",
+        joined,
+    )
     invoice_number = invoice_number or _first_match(
         r"\b((?:IN|IV|RC|QT)-?[0-9]+(?:/[0-9]+)?)\b", joined
     )
