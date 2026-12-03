@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from decimal import Decimal, ROUND_HALF_UP
 
 from app.schemas import (
     PageResult,
@@ -123,8 +124,35 @@ def sanitize_financial_data(data: TaxInvoiceData, warnings: list[str]) -> None:
             if "financial_total_conflict" not in warnings:
                 warnings.append("financial_total_conflict")
 
+    gross_items = [item for item in data.items if item.amount is not None]
+    if (
+        data.items
+        and len(gross_items) == len(data.items)
+        and data.subtotal is not None
+        and data.vat_amount is not None
+        and data.grand_total is not None
+        and data.vat_rate == 7
+        and abs(sum(item.amount or 0 for item in gross_items) - data.grand_total) <= 0.05
+    ):
+        remaining_net = Decimal(str(data.subtotal)).quantize(Decimal("0.01"))
+        remaining_vat = Decimal(str(data.vat_amount)).quantize(Decimal("0.01"))
+        divisor = Decimal("1.07")
+        for index, item in enumerate(gross_items):
+            gross = Decimal(str(item.amount))
+            if index == len(gross_items) - 1:
+                net, line_vat = remaining_net, remaining_vat
+            else:
+                net = (gross / divisor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                line_vat = gross - net
+                remaining_net -= net
+                remaining_vat -= line_vat
+            item.net_amount = float(net)
+            item.line_vat_amount = float(line_vat)
+
     if data.items and data.subtotal is not None:
-        complete_amounts = [item.amount for item in data.items if item.amount is not None]
+        complete_amounts = [
+            item.net_amount if item.net_amount is not None else item.amount for item in data.items if item.amount is not None
+        ]
         item_math_valid = all(
             item.quantity is None
             or item.unit_price is None

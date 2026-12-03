@@ -54,6 +54,8 @@ class TaxInvoiceItem(BaseModel):
     quantity: float | None = None
     unit_price: float | None = None
     amount: float | None = None
+    net_amount: float | None = None
+    line_vat_amount: float | None = None
 
 
 class TaxInvoiceData(BaseModel):

@@ -284,6 +284,26 @@ def test_extracts_fuel_line_item_from_shared_layout_row():
     assert data.items[0].amount == 1200.0
 
 
+def test_computes_pre_vat_line_amount_from_evidenced_gross_amount():
+    from app.schemas import TaxInvoiceData, TaxInvoiceItem
+
+    data = TaxInvoiceData(
+        items=[TaxInvoiceItem(description="fuel", amount=1200)],
+        subtotal=1121.50,
+        vat_rate=7,
+        vat_amount=78.50,
+        grand_total=1200,
+    )
+    warnings = []
+
+    sanitize_financial_data(data, warnings)
+
+    assert data.items[0].amount == 1200
+    assert data.items[0].net_amount == 1121.50
+    assert data.items[0].line_vat_amount == 78.50
+    assert "item_total_conflict" not in warnings
+
+
 def test_extracts_grand_total_with_ocr_punctuation_artifact():
     result = extract_tax_invoice(
         [_page(["รวมเป็นเงิน", "7,000.00 บาท", "ภาษีมูลค่าเพิ่ม 7%", "490.00 บาท", "จำนวนเงินรวมทั้งสิ้น", "7.,490.00 บาn"])]
