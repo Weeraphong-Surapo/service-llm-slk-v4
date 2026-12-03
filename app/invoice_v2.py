@@ -372,7 +372,7 @@ def custom_page(image,prompt,page):
 
 @app.post('/api/v2/ocr',response_model=Result|CustomResult)
 def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Annotated[str|None,Form(pattern=r'^[0-9]{13}$')]=None,
-        prompt:Annotated[str|None,Form(max_length=2000,description='Non-empty selects general extraction (fields instead of invoice schema).')]=None):
+        prompt:Annotated[str|None,Form(max_length=8000,description='Up to 8,000 characters. Non-empty selects general JSON extraction; does not generate workbooks.')]=None):
     started=time.monotonic()
     prompt=(prompt or '').strip()
     if prompt and owner_tax_id:raise HTTPException(422,'owner_tax_id_invoice_mode_only')
