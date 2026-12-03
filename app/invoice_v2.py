@@ -444,7 +444,7 @@ def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Owner=None,prompt:Prompt=
 
 
 @app.post('/api/v2/extract',response_model=CustomResult|dict|list,summary='Prompt-first OCR; optional typed output structure for nested JSON')
-def extract_general(file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=8000)]):
+def extract_general(file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=8000)],include_evidence:Annotated[bool,Form()]=False):
     if not prompt.strip():raise HTTPException(422,'prompt_required')
     if not gate.acquire(blocking=False):raise HTTPException(429,'v2_busy')
     try:
@@ -454,7 +454,7 @@ def extract_general(file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(
         try:shape=requested_shape(prompt)
         except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
         if shape:
-            try:return extract_shaped(raw,*shape,images,transcribe,chat)
+            try:return extract_shaped(raw,*shape,images,transcribe,chat,include_evidence=include_evidence)
             except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
         return process_raw(raw,None,prompt.strip(),generic=True)
     finally:gate.release()

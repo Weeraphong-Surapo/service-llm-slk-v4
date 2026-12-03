@@ -60,8 +60,9 @@ def corroborate_invoice(record,text,spatial_words):
         record['copy_status']='COPY' if re.search(r'\bCOPY\b',' '.join(w[4] for w in spatial_words),re.I) else None
 
 
-def extract_shaped(raw,task,schema,images,transcribe,chat):
+def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=False):
     out=[]
+    audit=[]
     for page,im in enumerate(images(raw),1):
         with Image.open(io.BytesIO(im)) as source:
             source.thumbnail((1800,1800));buf=io.BytesIO();source.save(buf,format='PNG')
@@ -83,7 +84,15 @@ def extract_shaped(raw,task,schema,images,transcribe,chat):
                 s=chat(os.getenv('V2_STRUCTURER','qwen3-vl:8b-instruct'),img,[{'role':'system','content':system},{'role':'user','content':message}],sub)
                 record.update(checked(sub,json.loads(s)))
             except (ValueError,TypeError,RecursionError) as exc:raise HTTPException(502,{'page':page,'reason':'output_schema_mismatch'}) from exc
+        spatial=([],1,1); localized=False
         if rows is not None:
+            from .v2_local_ocr import words_for
+            from .v2_description import read_column
+            try:spatial=words_for(im)
+            except (RuntimeError,ValueError,OSError):pass
+            evidence=[];localized=read_column(im,spatial,rows,chat,evidence if include_evidence else None)
+            if include_evidence:audit.append({'page':page,'localized':localized,'rows':evidence})
+        if rows is not None and not localized:
             # Product codes and Thai names are especially prone to character swaps.
             # Cross-read from the image without showing the first transcription.
             sub=object_shape({'descriptions':{'type':'array','items':{'anyOf':[{'type':'string'},{'type':'null'}]}}})
@@ -93,10 +102,10 @@ def extract_shaped(raw,task,schema,images,transcribe,chat):
                 labels=checked(sub,json.loads(reply))['descriptions']
             except (ValueError,TypeError,HTTPException):pass
             for i,row in enumerate(rows):
+                original=row['description']
                 if len(rows)!=len(labels) or not labels[i] or re.sub(r'\s+','',labels[i])!=re.sub(r'\s+','',row['description']):row['description']=None
-            from .v2_local_ocr import words_for
-            try:words,_,_=words_for(im)
-            except (RuntimeError,ValueError,OSError):words=[]
-            corroborate_invoice(record,text,words)
+                if include_evidence:evidence.append({'no':row['no'],'full':original,'second_page_read':labels[i] if len(rows)==len(labels) else None,'description':row['description'],'status':'corroborated' if row['description'] else 'needs_review'})
+        if rows is not None:corroborate_invoice(record,text,spatial[0])
         out.append(checked(schema,record))
-    return out[0] if len(out)==1 else out
+    result=out[0] if len(out)==1 else out
+    return {'result':result,'description_audit':audit} if include_evidence else result
