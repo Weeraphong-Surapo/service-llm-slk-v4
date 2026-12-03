@@ -2,12 +2,15 @@ services:
   # Keep the service name and internal port used by the existing Coolify domain.
   ocr-api:
     platform: linux/amd64
-    image: ocr-engine-service:b726599
+    image: ocr-engine-service:1726c5c
     pull_policy: never
     restart: unless-stopped
     expose: ['8000']
     environment:
       V2_OLLAMA_URL: http://ollama:11434
+      V2_QUEUE_DB: /var/lib/invoice-queue/jobs.sqlite
+    volumes:
+      - invoice-queue:/var/lib/invoice-queue
     networks:
       - default
       - typhoon-llm
@@ -26,3 +29,6 @@ networks:
   typhoon-llm:
     external: true
     name: 8kor1t505lknzffvi0lhjtm2
+
+volumes:
+  invoice-queue:
