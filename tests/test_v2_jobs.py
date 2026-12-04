@@ -23,14 +23,13 @@ def test_100_simultaneous_jobs_then_overflow(tmp_path,monkeypatch):
             assert {r.status_code for r in rs}=={202}; assert entered.wait(3)
             jobs=[r.json() for r in rs];assert len({j['job_id'] for j in jobs})==100
             assert c.post('/api/v2/extract',files={'file':('x.png',img)},data={'prompt':'read'}).status_code==429
-            j=jobs[0];assert j['status_url']=='/api/v2/extract/'+j['job_id'];url=j['status_url']; auth={'Authorization':'Bearer '+j['token']}
-            assert c.get(url).status_code==401
-            assert c.get(url,headers={'Authorization':j['token']}).status_code==200
-            assert c.get(url,headers={'Authorization':'Bearer '+jobs[1]['token']}).status_code==404
+            j=jobs[0];assert j['status_url']=='/api/v2/extract/'+j['job_id'] and 'token' not in j
+            assert c.get(j['status_url']).status_code==200
+            assert c.get('/api/v2/extract/'+'0'*32).status_code==404
         finally:done.set()
         for job in jobs:
             for _ in range(150):
-                r=c.get('/api/v2/extract/'+job['job_id'],headers={'Authorization':'Bearer '+job['token']});assert r.status_code==200
+                r=c.get('/api/v2/extract/'+job['job_id']);assert r.status_code==200
                 if r.json()['status']=='completed':break
                 time.sleep(.02)
             assert r.json()['result']['mode']=='custom'
@@ -49,7 +48,7 @@ def test_restart_recovers_running_job_and_releases_upload(tmp_path):
     gate.release();q=Queue(path,gate,process)
     try:
         for _ in range(100):
-            state=q.status(job['job_id'],'Bearer '+job['token'])
+            state=q.status(job['job_id'])
             if state['status']=='failed':break
             time.sleep(.02)
         assert state['error']['detail']=='invalid_document'
@@ -77,7 +76,7 @@ def test_extract_job_end_to_end_with_real_pipeline(tmp_path,monkeypatch):
         assert r.status_code==202 and r.headers['Location']==r.json()['status_url']
         j=r.json()
         for _ in range(200):
-            s=c.get(j['status_url'],headers={'Authorization':'Bearer '+j['token']}).json()
+            s=c.get(j['status_url']).json()
             if s['status'] in ('completed','failed'):break
             time.sleep(.02)
         assert s['status']=='completed' and s['result']['documents'][0]['fields'][0]['value']=='00042'
@@ -94,7 +93,7 @@ def test_legacy_queued_row_without_params_fails_cleanly(tmp_path):
     q=Queue(path,threading.BoundedSemaphore(1),v.run_extract)
     try:
         for _ in range(100):
-            s=q.status('old','Bearer t')
+            s=q.status('old')
             if s['status']=='failed':break
             time.sleep(.02)
         assert s['error']=={'status_code':410,'detail':'job_route_removed'}

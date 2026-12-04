@@ -1,10 +1,8 @@
-"""Durable single-device FIFO for /api/v2/extract. Only a holder of the per-job secret can poll."""
+"""Durable single-device FIFO for /api/v2/extract. Anyone holding a job_id (random uuid4) can poll it."""
 import fcntl
-import hashlib
 import json
 import logging
 import os
-import secrets
 import sqlite3
 import threading
 import time
@@ -57,16 +55,14 @@ class Queue:
             raw=file.file.read(MAX_BYTES+1)
             if len(raw)>MAX_BYTES:raise HTTPException(413,'upload_too_large')
             if not raw.startswith((b'%PDF-',b'\x89PNG\r\n\x1a\n',b'\xff\xd8\xff')):raise HTTPException(422,'invalid_document')
-            job=uuid.uuid4().hex; token=secrets.token_urlsafe(32)
+            job=uuid.uuid4().hex
             c.execute("INSERT INTO jobs(id,digest,state,raw,params) VALUES(?,?,'queued',?,?)",
-                      (job,hashlib.sha256(token.encode()).hexdigest(),raw,json.dumps(params)))
-        self.wake.set();return {'job_id':job,'token':token,'status_url':self.prefix+job}
+                      (job,'',raw,json.dumps(params)))
+        self.wake.set();return {'job_id':job,'status_url':self.prefix+job}
 
-    def status(self,job,authorization):
-        if not authorization or not authorization.startswith('Bearer '):raise HTTPException(404,'job_not_found')
-        digest=hashlib.sha256(authorization[7:].encode()).hexdigest()
+    def status(self,job):
         with self.db() as c:
-            r=c.execute('SELECT state,result,error FROM jobs WHERE id=? AND digest=? AND (ended IS NULL OR ended>?)',(job,digest,time.time()-TTL)).fetchone()
+            r=c.execute('SELECT state,result,error FROM jobs WHERE id=? AND (ended IS NULL OR ended>?)',(job,time.time()-TTL)).fetchone()
         if r is None:raise HTTPException(404,'job_not_found')
         out={'job_id':job,'status':r['state']}
         for k in ('result','error'):

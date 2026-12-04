@@ -12,7 +12,7 @@ import time
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Annotated, Literal
 from contextlib import asynccontextmanager
-from fastapi import Header, Response
+from fastapi import Response
 from app.v2_queue import Queue, MAX_BYTES
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -447,7 +447,7 @@ def queue_service():
     return q
 
 
-@app.post('/api/v2/extract',status_code=202,summary='Queue prompt-first OCR; poll GET /api/v2/extract/{job_id} with the returned token')
+@app.post('/api/v2/extract',status_code=202,summary='Queue prompt-first OCR; poll GET /api/v2/extract/{job_id}')
 def submit_extract(response:Response,file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=8000)],include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough'):
     prompt=prompt.strip()
     if not prompt:raise HTTPException(422,'prompt_required')
@@ -460,9 +460,6 @@ def submit_extract(response:Response,file:Annotated[UploadFile,File()],prompt:An
 
 
 @app.get('/api/v2/extract/{job_id}')
-def extract_status(job_id:str,response:Response,authorization:Annotated[str|None,Header(description='Bearer <token> from the submit response; the bare token is also accepted')]=None):
+def extract_status(job_id:str,response:Response):
     response.headers['Cache-Control']='no-store'
-    token=(authorization or '').strip()
-    if token.lower().startswith('bearer '):token=token[7:].strip()
-    if not token:raise HTTPException(401,'token_required',headers={'WWW-Authenticate':'Bearer'})
-    return queue_service().status(job_id,'Bearer '+token)
+    return queue_service().status(job_id)
