@@ -12,7 +12,10 @@ import time
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Annotated, Literal
 from contextlib import asynccontextmanager
-from fastapi import Response
+import hashlib
+import hmac
+from fastapi import Depends, Response
+from fastapi.security import APIKeyHeader
 from app.v2_queue import Queue, MAX_BYTES
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -441,6 +444,22 @@ def run_extract(raw,params):
     return process_raw(raw,None,prompt,generic=True)
 
 
+api_key_header=APIKeyHeader(name='X-API-Key',auto_error=False,description='Client API key; jobs are visible only to the key that submitted them')
+
+
+def api_client(key:Annotated[str|None,Depends(api_key_header)]=None):
+    """Return a stable owner id for a valid key. Keys come from V2_API_KEYS (comma-separated); none configured = locked."""
+    keys=[k.strip() for k in os.getenv('V2_API_KEYS','').split(',') if k.strip()]
+    if not keys:raise HTTPException(503,'api_keys_not_configured')
+    given=(key or '').strip()
+    if not given or not any(hmac.compare_digest(given.encode(),k.encode()) for k in keys):
+        raise HTTPException(401,'invalid_api_key',headers={'WWW-Authenticate':'ApiKey'})
+    return hashlib.sha256(given.encode()).hexdigest()
+
+
+Client=Annotated[str,Depends(api_client)]
+
+
 def queue_service():
     q=getattr(app.state,'queue',None)
     if q is None or not q.thread.is_alive():raise HTTPException(503,'v2_queue_unavailable')
@@ -448,18 +467,18 @@ def queue_service():
 
 
 @app.post('/api/v2/extract',status_code=202,summary='Queue prompt-first OCR; poll GET /api/v2/extract/{job_id}')
-def submit_extract(response:Response,file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=8000)],include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough'):
+def submit_extract(response:Response,client:Client,file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=8000)],include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough'):
     prompt=prompt.strip()
     if not prompt:raise HTTPException(422,'prompt_required')
     from app.v2_shaped_extract import requested_shape
     try:requested_shape(prompt)
     except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
-    receipt=queue_service().submit(file,{'prompt':prompt,'include_evidence':include_evidence,'speed':speed})
+    receipt=queue_service().submit(file,client,{'prompt':prompt,'include_evidence':include_evidence,'speed':speed})
     response.headers['Cache-Control']='no-store';response.headers['Location']=receipt['status_url']
     return receipt
 
 
 @app.get('/api/v2/extract/{job_id}')
-def extract_status(job_id:str,response:Response):
+def extract_status(job_id:str,response:Response,client:Client):
     response.headers['Cache-Control']='no-store'
-    return queue_service().status(job_id)
+    return queue_service().status(job_id,client)

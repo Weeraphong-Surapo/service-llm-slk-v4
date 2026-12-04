@@ -9,6 +9,8 @@ services:
     environment:
       V2_OLLAMA_URL: http://ollama:11434
       V2_QUEUE_DB: /var/lib/invoice-queue/jobs.sqlite
+      # Comma-separated client keys, set in Coolify env. Unset = API locked (503).
+      V2_API_KEYS: ${V2_API_KEYS}
     volumes:
       - invoice-queue:/var/lib/invoice-queue
     networks:

@@ -1,4 +1,4 @@
-"""Durable single-device FIFO for /api/v2/extract. Anyone holding a job_id (random uuid4) can poll it."""
+"""Durable single-device FIFO for /api/v2/extract. A job is visible only to the client (API-key digest) that submitted it."""
 import fcntl
 import json
 import logging
@@ -46,7 +46,7 @@ class Queue:
     def close(self):
         self.stop.set(); self.wake.set(); self.thread.join(timeout=3)
 
-    def submit(self,file,params):
+    def submit(self,file,client,params):
         if file.size is not None and file.size>MAX_BYTES:raise HTTPException(413,'upload_too_large')
         with self.io, self.db() as c:
             c.execute('BEGIN IMMEDIATE')
@@ -57,12 +57,12 @@ class Queue:
             if not raw.startswith((b'%PDF-',b'\x89PNG\r\n\x1a\n',b'\xff\xd8\xff')):raise HTTPException(422,'invalid_document')
             job=uuid.uuid4().hex
             c.execute("INSERT INTO jobs(id,digest,state,raw,params) VALUES(?,?,'queued',?,?)",
-                      (job,'',raw,json.dumps(params)))
+                      (job,client,raw,json.dumps(params)))
         self.wake.set();return {'job_id':job,'status_url':self.prefix+job}
 
-    def status(self,job):
+    def status(self,job,client):
         with self.db() as c:
-            r=c.execute('SELECT state,result,error FROM jobs WHERE id=? AND (ended IS NULL OR ended>?)',(job,time.time()-TTL)).fetchone()
+            r=c.execute('SELECT state,result,error FROM jobs WHERE id=? AND digest=? AND (ended IS NULL OR ended>?)',(job,client,time.time()-TTL)).fetchone()
         if r is None:raise HTTPException(404,'job_not_found')
         out={'job_id':job,'status':r['state']}
         for k in ('result','error'):
