@@ -62,7 +62,7 @@ def test_restart_recovers_running_job_and_releases_upload(tmp_path):
 def test_only_queued_extract_routes_remain(tmp_path,monkeypatch):
     monkeypatch.setenv('V2_QUEUE_DB',str(tmp_path/'routes.db'))
     paths=set(v.app.openapi()['paths'])
-    assert paths=={'/api/v2/extract','/api/v2/extract/{job_id}'}
+    assert paths=={'/api/v2/extract','/api/v2/extract/{job_id}','/api/v2/extract/{job_id}/cancel'}
     with TestClient(v.app,headers=KEY) as c:
         for url in ('/api/v2/ocr','/api/v2/jobs'):
             assert c.post(url,files={'file':('x.png',b'x')}).status_code in (404,405)
@@ -118,3 +118,32 @@ def test_every_route_requires_valid_api_key_and_jobs_are_per_key(tmp_path,monkey
         assert s['result']=={'ok':True}
         monkeypatch.setenv('V2_API_KEYS','')
         assert c.get(url,headers=KEY).status_code==503
+
+
+def test_cancel_queued_running_and_finished(tmp_path,monkeypatch):
+    monkeypatch.setenv('V2_QUEUE_DB',str(tmp_path/'cancel.db'))
+    entered=threading.Event();release=threading.Event()
+    def process(raw,params):
+        if params['prompt']=='slow':entered.set();release.wait(10)
+        return {'prompt':params['prompt']}
+    monkeypatch.setattr(v,'run_extract',process)
+    b=io.BytesIO();Image.new('RGB',(48,48)).save(b,format='PNG');img=b.getvalue()
+    def wait(c,url,want):
+        for _ in range(200):
+            s=c.get(url,headers=KEY).json()
+            if s['status'] in want:return s
+            time.sleep(.02)
+        raise AssertionError(s)
+    with TestClient(v.app,headers=KEY) as c:
+        post=lambda p:c.post('/api/v2/extract',files={'file':('d.png',img)},data={'prompt':p}).json()['status_url']
+        running=post('slow');assert entered.wait(3);queued=post('fast')
+        assert c.post(queued+'/cancel').json()['status']=='cancelled'
+        assert c.post(running+'/cancel',headers={'X-API-Key':'test-key-b'}).status_code==404
+        assert c.post(running+'/cancel',headers={'X-API-Key':'x'}).status_code==401
+        assert c.post(running+'/cancel').json()['status']=='cancelling'
+        release.set()
+        s=wait(c,running,('cancelled','completed'));assert s=={'job_id':running.rsplit('/',1)[1],'status':'cancelled'}
+        assert wait(c,queued,('cancelled','completed'))['status']=='cancelled'
+        done=post('done');assert wait(c,done,('completed',))['result']=={'prompt':'done'}
+        r=c.post(done+'/cancel');assert r.status_code==409 and r.json()['detail']['status']=='completed'
+        assert c.post(queued+'/cancel').json()['status']=='cancelled'

@@ -482,3 +482,9 @@ def submit_extract(response:Response,client:Client,file:Annotated[UploadFile,Fil
 def extract_status(job_id:str,response:Response,client:Client):
     response.headers['Cache-Control']='no-store'
     return queue_service().status(job_id,client)
+
+
+@app.post('/api/v2/extract/{job_id}/cancel',summary='Cancel a queued job; a running job is marked cancelling and its result discarded')
+def extract_cancel(job_id:str,response:Response,client:Client):
+    response.headers['Cache-Control']='no-store'
+    return queue_service().cancel(job_id,client)

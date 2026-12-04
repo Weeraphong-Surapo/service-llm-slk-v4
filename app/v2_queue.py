@@ -50,7 +50,7 @@ class Queue:
         if file.size is not None and file.size>MAX_BYTES:raise HTTPException(413,'upload_too_large')
         with self.io, self.db() as c:
             c.execute('BEGIN IMMEDIATE')
-            if c.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_JOBS:
+            if c.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running','cancelling')").fetchone()[0]>=MAX_JOBS:
                 raise HTTPException(429,'v2_queue_full',headers={'Retry-After':'10'})
             raw=file.file.read(MAX_BYTES+1)
             if len(raw)>MAX_BYTES:raise HTTPException(413,'upload_too_large')
@@ -69,6 +69,22 @@ class Queue:
             if r[k] is not None:out[k]=json.loads(r[k])
         return out
 
+    def cancel(self,job,client):
+        """Queued: cancelled at once. Running: the model call cannot be interrupted, so the job
+        is marked cancelling and its result is discarded when that call returns."""
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            r=c.execute('SELECT state FROM jobs WHERE id=? AND digest=? AND (ended IS NULL OR ended>?)',(job,client,time.time()-TTL)).fetchone()
+            if r is None:raise HTTPException(404,'job_not_found')
+            state=r['state']
+            if state=='queued':
+                c.execute("UPDATE jobs SET state='cancelled',ended=?,raw=NULL,params=NULL WHERE id=?",(time.time(),job));state='cancelled'
+            elif state=='running':
+                c.execute("UPDATE jobs SET state='cancelling' WHERE id=?",(job,));state='cancelling'
+            elif state not in ('cancelling','cancelled'):
+                raise HTTPException(409,{'error':'job_already_finished','status':state})
+        return {'job_id':job,'status':state}
+
     def worker(self):
         # A second deployment using this volume cannot steal an active job.
         with self.path.with_suffix('.lock').open('a') as lock:
@@ -77,6 +93,7 @@ class Queue:
                 except BlockingIOError:self.stop.wait(.5)
             else:return
             with self.db() as c:
+                c.execute("UPDATE jobs SET state='cancelled',raw=NULL,params=NULL,ended=? WHERE state='cancelling'",(time.time(),))
                 c.execute("UPDATE jobs SET state='queued' WHERE state='running' AND attempts<2")
                 c.execute("UPDATE jobs SET state='failed',raw=NULL,prompt=NULL,owner=NULL,params=NULL,ended=?,error=? WHERE state='running'",(time.time(),json.dumps('worker_interrupted')))
             gc=0
@@ -96,7 +113,8 @@ class Queue:
 
     def run_job(self,job):
         with self.db() as c:
-            c.execute("UPDATE jobs SET state='running',attempts=attempts+1 WHERE id=?",(job,))
+            # A cancel may land between picking the head and claiming it.
+            if c.execute("UPDATE jobs SET state='running',attempts=attempts+1 WHERE id=? AND state='queued'",(job,)).rowcount==0:return
             r=c.execute('SELECT raw,params FROM jobs WHERE id=?',(job,)).fetchone()
         try:
             params=json.loads(r['params']) if r['params'] else None
@@ -106,4 +124,5 @@ class Queue:
         except Exception:
             LOG.exception('Queue job processing failed');result=None;error=json.dumps('internal_error');state='failed'
         with self.db() as c:
+            if c.execute("SELECT state FROM jobs WHERE id=?",(job,)).fetchone()['state']=='cancelling':state,result,error='cancelled',None,None
             c.execute('UPDATE jobs SET state=?,ended=?,result=?,error=?,raw=NULL,owner=NULL,prompt=NULL,params=NULL WHERE id=?',(state,time.time(),result,error,job))
