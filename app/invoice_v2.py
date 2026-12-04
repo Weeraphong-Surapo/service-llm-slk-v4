@@ -460,6 +460,9 @@ def submit_extract(response:Response,file:Annotated[UploadFile,File()],prompt:An
 
 
 @app.get('/api/v2/extract/{job_id}')
-def extract_status(job_id:str,response:Response,authorization:Annotated[str|None,Header()]=None):
+def extract_status(job_id:str,response:Response,authorization:Annotated[str|None,Header(description='Bearer <token> from the submit response; the bare token is also accepted')]=None):
     response.headers['Cache-Control']='no-store'
-    return queue_service().status(job_id,authorization)
+    token=(authorization or '').strip()
+    if token.lower().startswith('bearer '):token=token[7:].strip()
+    if not token:raise HTTPException(401,'token_required',headers={'WWW-Authenticate':'Bearer'})
+    return queue_service().status(job_id,'Bearer '+token)

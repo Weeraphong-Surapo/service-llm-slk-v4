@@ -24,7 +24,8 @@ def test_100_simultaneous_jobs_then_overflow(tmp_path,monkeypatch):
             jobs=[r.json() for r in rs];assert len({j['job_id'] for j in jobs})==100
             assert c.post('/api/v2/extract',files={'file':('x.png',img)},data={'prompt':'read'}).status_code==429
             j=jobs[0];assert j['status_url']=='/api/v2/extract/'+j['job_id'];url=j['status_url']; auth={'Authorization':'Bearer '+j['token']}
-            assert c.get(url).status_code==404
+            assert c.get(url).status_code==401
+            assert c.get(url,headers={'Authorization':j['token']}).status_code==200
             assert c.get(url,headers={'Authorization':'Bearer '+jobs[1]['token']}).status_code==404
         finally:done.set()
         for job in jobs:
