@@ -1,4 +1,7 @@
-"""Durable single-device FIFO for /api/v2/extract. A job is visible only to the client (API-key digest) that submitted it."""
+"""Durable single-device queue for /api/v2/extract. A job is visible only to the client (API-key digest) that submitted it.
+
+Scheduling is fair across clients: the next job belongs to the client served least recently
+(FIFO within a client). Up to gate-size jobs run at once."""
 import fcntl
 import json
 import logging
@@ -32,8 +35,10 @@ class Queue:
               state TEXT NOT NULL, raw BLOB, owner TEXT, prompt TEXT, result TEXT, error TEXT,
               ended REAL, attempts INTEGER DEFAULT 0)''')
             c.execute('CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state)')
-            if 'params' not in {r['name'] for r in c.execute('PRAGMA table_info(jobs)')}:
-                c.execute('ALTER TABLE jobs ADD COLUMN params TEXT')
+            cols={r['name'] for r in c.execute('PRAGMA table_info(jobs)')}
+            if 'params' not in cols:c.execute('ALTER TABLE jobs ADD COLUMN params TEXT')
+            if 'started' not in cols:c.execute('ALTER TABLE jobs ADD COLUMN started REAL')
+            c.execute('CREATE INDEX IF NOT EXISTS jobs_client_started ON jobs(digest,started)')
         self.thread = threading.Thread(target=self.worker,daemon=True,name='invoice-gpu-queue')
         self.thread.start()
 
@@ -102,20 +107,32 @@ class Queue:
                     with self.db() as c:
                         if time.monotonic()>=gc:
                             c.execute('DELETE FROM jobs WHERE ended<?',(time.time()-TTL,)); gc=time.monotonic()+60
-                        head=c.execute("SELECT id FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 1").fetchone()
-                    if head is None:
-                        self.wake.wait(.5);self.wake.clear();continue
                     if not self.gate.acquire(timeout=.5):continue
-                    try:self.run_job(head[0])
-                    finally:self.gate.release()
+                    try:claimed=self.claim()
+                    except BaseException:self.gate.release();raise
+                    if claimed is None:
+                        self.gate.release();self.wake.wait(.5);self.wake.clear();continue
+                    threading.Thread(target=self.run_claimed,args=claimed,daemon=True,name='invoice-job').start()
                 except sqlite3.Error:
                     LOG.exception('Queue storage error');self.stop.wait(1)
 
-    def run_job(self,job):
+    def claim(self):
+        """Atomically pick and mark running the queued job of the least recently served client."""
         with self.db() as c:
-            # A cancel may land between picking the head and claiming it.
-            if c.execute("UPDATE jobs SET state='running',attempts=attempts+1 WHERE id=? AND state='queued'",(job,)).rowcount==0:return
-            r=c.execute('SELECT raw,params FROM jobs WHERE id=?',(job,)).fetchone()
+            c.execute('BEGIN IMMEDIATE')
+            head=c.execute('''SELECT id FROM jobs q WHERE state='queued'
+              ORDER BY COALESCE((SELECT MAX(started) FROM jobs s WHERE s.digest=q.digest),0), rowid LIMIT 1''').fetchone()
+            if head is None:return None
+            c.execute("UPDATE jobs SET state='running',attempts=attempts+1,started=? WHERE id=?",(time.time(),head['id']))
+            r=c.execute('SELECT raw,params FROM jobs WHERE id=?',(head['id'],)).fetchone()
+        return head['id'],r['raw'],r['params']
+
+    def run_claimed(self,job,raw,params_json):
+        try:self.run_job(job,raw,params_json)
+        finally:self.gate.release();self.wake.set()
+
+    def run_job(self,job,raw,params_json):
+        r={'raw':raw,'params':params_json}
         try:
             params=json.loads(r['params']) if r['params'] else None
             result=json.dumps(jsonable_encoder(self.process(r['raw'],params)));error=None;state='completed'

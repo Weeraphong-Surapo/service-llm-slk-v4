@@ -327,7 +327,8 @@ def extract(image,owner):
     return c,text
 
 
-gate=threading.BoundedSemaphore(1)
+# Jobs processed at once. Raise only together with OLLAMA_NUM_PARALLEL and enough VRAM.
+gate=threading.BoundedSemaphore(max(1,int(os.getenv('V2_CONCURRENCY','1'))))
 
 
 @asynccontextmanager
@@ -445,7 +446,7 @@ def run_extract(raw,params):
     try:shape=requested_shape(prompt)
     except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
     if shape:
-        try:return extract_shaped(raw,*shape,images,transcribe,chat,include_evidence=params.get('include_evidence',False),fast=speed in ('fast','adaptive'),adaptive=speed=='adaptive')
+        try:return extract_shaped(raw,*shape,images,transcribe,chat,include_evidence=params.get('include_evidence',False),fast=speed in ('fast','adaptive'),adaptive=speed=='adaptive',reader=speed!='fast')
         except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
     return process_raw(raw,None,prompt,generic=True)
 

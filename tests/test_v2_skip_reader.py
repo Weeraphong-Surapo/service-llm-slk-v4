@@ -13,7 +13,7 @@ def _run(monkeypatch,prompt):
     def chat(model,img,messages,schema=None,**k):
         return json.dumps({k:[] if s.get('type')=='array' else None for k,s in schema['properties'].items()})
     monkeypatch.setattr(v,'chat',chat)
-    v.run_extract(_png(),{'prompt':prompt,'speed':'fast'})
+    v.run_extract(_png(),{'prompt':prompt,'speed':'thorough'})
     return len(reads)
 
 
@@ -23,3 +23,16 @@ def test_header_only_schema_skips_full_page_reader(monkeypatch):
 
 def test_items_schema_still_uses_full_page_reader(monkeypatch):
     assert _run(monkeypatch,'Read. Requested JSON structure: {"items":[{"no":number|null,"amount":number|null}]}')==1
+
+
+def _run_speed(monkeypatch,speed):
+    reads=[]
+    monkeypatch.setattr(v,'transcribe',lambda img:reads.append(1) or '')
+    monkeypatch.setattr(v,'chat',lambda model,img,messages,schema=None,**k:json.dumps({k:[] if s.get('type')=='array' else None for k,s in schema['properties'].items()}))
+    v.run_extract(_png(),{'prompt':'Read. Requested JSON structure: {"items":[{"no":number|null,"amount":number|null}]}','speed':speed})
+    return len(reads)
+
+
+def test_fast_skips_reader_thorough_keeps_it(monkeypatch):
+    assert _run_speed(monkeypatch,'fast')==0
+    assert _run_speed(monkeypatch,'thorough')==1

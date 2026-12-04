@@ -147,3 +147,46 @@ def test_cancel_queued_running_and_finished(tmp_path,monkeypatch):
         done=post('done');assert wait(c,done,('completed',))['result']=={'prompt':'done'}
         r=c.post(done+'/cancel');assert r.status_code==409 and r.json()['detail']['status']=='completed'
         assert c.post(queued+'/cancel').json()['status']=='cancelled'
+
+
+def _queue_with(tmp_path,process,size=1):
+    from app.v2_queue import Queue
+    from starlette.datastructures import UploadFile
+    gate=threading.BoundedSemaphore(size);gate.acquire() if size==1 else None
+    q=Queue(tmp_path/'fair.db',gate,process)
+    submit=lambda client,tag:q.submit(UploadFile(io.BytesIO(b'%PDF-'+tag.encode())),client,{'prompt':tag})['job_id']
+    return q,gate,submit
+
+
+def test_scheduling_alternates_between_clients(tmp_path):
+    order=[]
+    def process(raw,params):order.append(params['prompt']);return {}
+    q,gate,submit=_queue_with(tmp_path,process)
+    try:
+        for i in range(4):submit('A','a%d'%i)          # A floods first
+        for i in range(2):submit('B','b%d'%i)          # B arrives later
+        gate.release()
+        for _ in range(300):
+            if len(order)==6:break
+            time.sleep(.02)
+        assert order==['a0','b0','a1','b1','a2','a3']
+    finally:q.close()
+
+
+def test_concurrency_two_runs_two_jobs_at_once(tmp_path):
+    active=[];peak=[0];both=threading.Event();release=threading.Event()
+    def process(raw,params):
+        active.append(1);peak[0]=max(peak[0],len(active))
+        if len(active)==2:both.set()
+        release.wait(5);active.pop();return {}
+    q,gate,submit=_queue_with(tmp_path,process,size=2)
+    try:
+        ids=[submit('A','x%d'%i) for i in range(3)]
+        assert both.wait(3) and peak[0]==2
+        time.sleep(.2);assert peak[0]==2   # third job waits for a free slot
+        release.set()
+        for _ in range(300):
+            if all(q.status(j,'A')['status']=='completed' for j in ids):break
+            time.sleep(.02)
+        assert all(q.status(j,'A')['status']=='completed' for j in ids)
+    finally:q.close()

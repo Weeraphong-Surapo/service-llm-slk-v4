@@ -60,7 +60,7 @@ def corroborate_invoice(record,text,spatial_words):
         record['copy_status']='COPY' if re.search(r'\bCOPY\b',' '.join(w[4] for w in spatial_words),re.I) else None
 
 
-def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=False,fast=False,adaptive=False):
+def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=False,fast=False,adaptive=False,reader=True):
     out=[]
     audit=[]
     from .v2_adaptive import sources,target_keys,narrow
@@ -79,8 +79,10 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
         with Image.open(io.BytesIO(im)) as source:
             source.thumbnail((1800,1800));buf=io.BytesIO();source.save(buf,format='PNG')
         img=base64.b64encode(buf.getvalue()).decode();props=dict(schema['properties']);record={}
-        # The full-page reader transcript only feeds item-table recovery; skip it when no items are requested.
-        text=transcribe(img) if 'items' in props else ''
+        # The full-page reader transcript only feeds item-table recovery (numbered tables with
+        # QUANTITY/UNIT PRICE/AMOUNT headers). Skip it when no items are requested or the caller
+        # opted out (speed=fast); the structurer then reads the table directly.
+        text=transcribe(img) if reader and 'items' in props else ''
         rows=None
         if 'items' in props:
             rows=item_cells(text,props['items'])
