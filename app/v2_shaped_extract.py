@@ -78,7 +78,9 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
         routes.append({'page':page,'route':'schema_vision'})
         with Image.open(io.BytesIO(im)) as source:
             source.thumbnail((1800,1800));buf=io.BytesIO();source.save(buf,format='PNG')
-        img=base64.b64encode(buf.getvalue()).decode();text=transcribe(img);props=dict(schema['properties']);record={}
+        img=base64.b64encode(buf.getvalue()).decode();props=dict(schema['properties']);record={}
+        # The full-page reader transcript only feeds item-table recovery; skip it when no items are requested.
+        text=transcribe(img) if 'items' in props else ''
         rows=None
         if 'items' in props:
             rows=item_cells(text,props['items'])
