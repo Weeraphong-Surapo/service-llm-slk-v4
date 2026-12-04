@@ -214,8 +214,14 @@ class OutputLimit(HTTPException):
         super().__init__(502, 'v2_incomplete_model_output')
 
 
+def keep_alive():
+    """V2_KEEP_ALIVE for Ollama: bare numbers are seconds (0 unload, -1 forever), else a duration like 10m."""
+    v=os.getenv('V2_KEEP_ALIVE','0').strip() or '0'
+    return int(v) if v.lstrip('-').isdigit() else v
+
+
 def chat(model, img, messages, schema=None, *, extended=False):
-    messages[-1]['images']=[img];body=dict(model=model,messages=messages,stream=False,keep_alive=0,options=dict(temperature=0,num_ctx=8192,num_predict=3072))
+    messages[-1]['images']=[img];body=dict(model=model,messages=messages,stream=False,keep_alive=keep_alive(),options=dict(temperature=0,num_ctx=8192,num_predict=3072))
     if extended:
         body['options'].update(num_ctx=16384,num_predict=6144)
     if schema:

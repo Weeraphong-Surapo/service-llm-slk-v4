@@ -11,6 +11,8 @@ services:
       V2_QUEUE_DB: /var/lib/invoice-queue/jobs.sqlite
       # Comma-separated client keys, set in Coolify env. Unset = API locked (503).
       V2_API_KEYS: ${V2_API_KEYS}
+      # How long Ollama keeps v2 models in VRAM after a call (0 = unload at once, 10m, 1h, -1 = forever).
+      V2_KEEP_ALIVE: ${V2_KEEP_ALIVE:-10m}
     volumes:
       - invoice-queue:/var/lib/invoice-queue
     networks:
