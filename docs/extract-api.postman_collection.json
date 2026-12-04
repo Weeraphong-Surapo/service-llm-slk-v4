@@ -1,0 +1,136 @@
+{
+  "info": {
+    "name": "Extract API v2",
+    "description": "Queued OCR extract API. Set collection variables baseUrl and apiKey, then run 1 → 2 (repeat until completed). job_id is saved automatically after 1.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      { "key": "key", "value": "X-API-Key", "type": "string" },
+      { "key": "value", "value": "{{apiKey}}", "type": "string" },
+      { "key": "in", "value": "header", "type": "string" }
+    ]
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://qutlbatsxg1xrxdmvhads3dc.161.82.236.14.sslip.io" },
+    { "key": "apiKey", "value": "" },
+    { "key": "jobId", "value": "" },
+    {
+      "key": "invoicePrompt",
+      "value": "อ่านใบกำกับภาษี โครงสร้าง JSON ที่ต้องการ: {\"invoice_no\":string|null,\"date\":string|null,\"customer_name\":string|null,\"customer_tax_id\":string|null,\"items\":[{\"no\":number|null,\"description\":string|null,\"quantity\":number|null,\"unit_price\":number|null,\"amount\":number|null}],\"total_amount\":number|null,\"vat_amount\":number|null,\"grand_total\":number|null}"
+    }
+  ],
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Save job_id from any submit response",
+          "if (pm.response.code === 202) {",
+          "  const id = pm.response.json().job_id;",
+          "  pm.collectionVariables.set('jobId', id);",
+          "  console.log('saved jobId', id);",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Submit - invoice JSON (แนะนำ: fast)",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v2/extract",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            { "key": "file", "type": "file", "src": [], "description": "เลือกไฟล์ PDF/PNG/JPEG" },
+            { "key": "prompt", "type": "text", "value": "{{invoicePrompt}}" },
+            { "key": "speed", "type": "text", "value": "fast", "description": "thorough | fast | adaptive" },
+            { "key": "include_evidence", "type": "text", "value": "false" }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('accepted (202)', () => pm.response.to.have.status(202));",
+              "pm.test('has job_id', () => pm.expect(pm.response.json().job_id).to.match(/^[0-9a-f]{32}$/));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "1b. Submit - plain prompt",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v2/extract",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            { "key": "file", "type": "file", "src": [] },
+            { "key": "prompt", "type": "text", "value": "อ่านเลขที่ใบกำกับ วันที่ ชื่อลูกค้า เลขประจำตัวผู้เสียภาษีลูกค้า ยอดรวมก่อน VAT ภาษีมูลค่าเพิ่ม และยอดรวมทั้งสิ้น" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "1c. Submit - totals only (adaptive + evidence)",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v2/extract",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            { "key": "file", "type": "file", "src": [] },
+            { "key": "prompt", "type": "text", "value": "อ่านเลขที่เอกสารและยอดรวมสุทธิรวม VAT ไม่ต้องอ่านรายการสินค้า โครงสร้าง JSON ที่ต้องการ: {\"document_number\":string|null,\"grand_total\":number|null}" },
+            { "key": "speed", "type": "text", "value": "adaptive" },
+            { "key": "include_evidence", "type": "text", "value": "true" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "2. Get status / result",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v2/extract/{{jobId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "const j = pm.response.json();",
+              "console.log('status', j.status);",
+              "// Invoice sanity checks (only for the structured invoice prompt)",
+              "const r = j.result && (j.result.result || j.result);",
+              "if (j.status === 'completed' && r && Array.isArray(r.items) && r.total_amount != null) {",
+              "  const cents = x => Math.round(x * 100);",
+              "  const sum = r.items.reduce((a, it) => a + (it.amount || 0), 0);",
+              "  pm.test('sum(items.amount) == total_amount', () => pm.expect(cents(sum)).to.eql(cents(r.total_amount)));",
+              "  if (r.vat_amount != null && r.grand_total != null)",
+              "    pm.test('total + vat == grand_total', () => pm.expect(cents(r.total_amount + r.vat_amount)).to.eql(cents(r.grand_total)));",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Cancel job",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v2/extract/{{jobId}}/cancel"
+      }
+    }
+  ]
+}
