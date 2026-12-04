@@ -22,5 +22,4 @@ def test_packet_retains_success_after_bad_page(monkeypatch):
         party={'name':None,'tax_id':None,'branch_code':None}
         return v.Candidate(doc_type='unknown',number=str(img),date=None,seller=party,buyer=party,items=[],subtotal_net=None,vat_amount=None,total_amount=None,warnings=[]),str(img)
     monkeypatch.setattr(v,'extract',run)
-    res=TestClient(v.app).post('/api/v2/ocr',files={'file':('p.pdf',b'x')},data={'owner_tax_id':''});assert res.status_code==200
-    docs=res.json()['documents'];assert [d['number'] for d in docs]==['1',None,'3']; assert docs[1]['page']==2 and docs[1]['review_required'] and 'v2_incomplete_model_output' in docs[1]['warnings']
+    docs=v.process_raw(b'x','',None).model_dump()['documents'];assert [d['number'] for d in docs]==['1',None,'3']; assert docs[1]['page']==2 and docs[1]['review_required'] and 'v2_incomplete_model_output' in docs[1]['warnings']

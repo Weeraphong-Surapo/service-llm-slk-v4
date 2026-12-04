@@ -1,4 +1,4 @@
-"""Durable single-device FIFO. Only a holder of the per-job secret can poll."""
+"""Durable single-device FIFO for /api/v2/extract. Only a holder of the per-job secret can poll."""
 import fcntl
 import hashlib
 import json
@@ -13,6 +13,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
 
 MAX_JOBS = 100
 TTL = 86400
@@ -21,10 +22,10 @@ LOG = logging.getLogger(__name__)
 
 
 class Queue:
-    def __init__(self, path, gpu_gate, process):
+    def __init__(self, path, gpu_gate, process, status_prefix='/api/v2/extract/'):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.gate, self.process = gpu_gate, process
+        self.gate, self.process, self.prefix = gpu_gate, process, status_prefix
         self.stop, self.wake = threading.Event(), threading.Event()
         self.io = threading.BoundedSemaphore(4)
         with self.db() as c:
@@ -33,6 +34,8 @@ class Queue:
               state TEXT NOT NULL, raw BLOB, owner TEXT, prompt TEXT, result TEXT, error TEXT,
               ended REAL, attempts INTEGER DEFAULT 0)''')
             c.execute('CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state)')
+            if 'params' not in {r['name'] for r in c.execute('PRAGMA table_info(jobs)')}:
+                c.execute('ALTER TABLE jobs ADD COLUMN params TEXT')
         self.thread = threading.Thread(target=self.worker,daemon=True,name='invoice-gpu-queue')
         self.thread.start()
 
@@ -45,7 +48,7 @@ class Queue:
     def close(self):
         self.stop.set(); self.wake.set(); self.thread.join(timeout=3)
 
-    def submit(self,file,owner,prompt):
+    def submit(self,file,params):
         if file.size is not None and file.size>MAX_BYTES:raise HTTPException(413,'upload_too_large')
         with self.io, self.db() as c:
             c.execute('BEGIN IMMEDIATE')
@@ -55,9 +58,9 @@ class Queue:
             if len(raw)>MAX_BYTES:raise HTTPException(413,'upload_too_large')
             if not raw.startswith((b'%PDF-',b'\x89PNG\r\n\x1a\n',b'\xff\xd8\xff')):raise HTTPException(422,'invalid_document')
             job=uuid.uuid4().hex; token=secrets.token_urlsafe(32)
-            c.execute("INSERT INTO jobs(id,digest,state,raw,owner,prompt) VALUES(?,?,'queued',?,?,?)",
-                      (job,hashlib.sha256(token.encode()).hexdigest(),raw,owner,prompt))
-        self.wake.set();return {'job_id':job,'token':token,'status_url':'/api/v2/jobs/'+job}
+            c.execute("INSERT INTO jobs(id,digest,state,raw,params) VALUES(?,?,'queued',?,?)",
+                      (job,hashlib.sha256(token.encode()).hexdigest(),raw,json.dumps(params)))
+        self.wake.set();return {'job_id':job,'token':token,'status_url':self.prefix+job}
 
     def status(self,job,authorization):
         if not authorization or not authorization.startswith('Bearer '):raise HTTPException(404,'job_not_found')
@@ -79,7 +82,7 @@ class Queue:
             else:return
             with self.db() as c:
                 c.execute("UPDATE jobs SET state='queued' WHERE state='running' AND attempts<2")
-                c.execute("UPDATE jobs SET state='failed',raw=NULL,prompt=NULL,owner=NULL,ended=?,error=? WHERE state='running'",(time.time(),json.dumps('worker_interrupted')))
+                c.execute("UPDATE jobs SET state='failed',raw=NULL,prompt=NULL,owner=NULL,params=NULL,ended=?,error=? WHERE state='running'",(time.time(),json.dumps('worker_interrupted')))
             gc=0
             while not self.stop.is_set():
                 try:
@@ -98,12 +101,13 @@ class Queue:
     def run_job(self,job):
         with self.db() as c:
             c.execute("UPDATE jobs SET state='running',attempts=attempts+1 WHERE id=?",(job,))
-            r=c.execute('SELECT raw,owner,prompt FROM jobs WHERE id=?',(job,)).fetchone()
+            r=c.execute('SELECT raw,params FROM jobs WHERE id=?',(job,)).fetchone()
         try:
-            result=self.process(r['raw'],r['owner'],r['prompt']).model_dump_json();error=None;state='completed'
+            params=json.loads(r['params']) if r['params'] else None
+            result=json.dumps(jsonable_encoder(self.process(r['raw'],params)));error=None;state='completed'
         except HTTPException as exc:
             result=None;error=json.dumps({'status_code':exc.status_code,'detail':exc.detail});state='failed'
         except Exception:
             LOG.exception('Queue job processing failed');result=None;error=json.dumps('internal_error');state='failed'
         with self.db() as c:
-            c.execute('UPDATE jobs SET state=?,ended=?,result=?,error=?,raw=NULL,owner=NULL,prompt=NULL WHERE id=?',(state,time.time(),result,error,job))
+            c.execute('UPDATE jobs SET state=?,ended=?,result=?,error=?,raw=NULL,owner=NULL,prompt=NULL,params=NULL WHERE id=?',(state,time.time(),result,error,job))

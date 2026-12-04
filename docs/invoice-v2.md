@@ -1,3 +1,5 @@
+> Removed: the `/api/v2/ocr` route is no longer served. Use the queued `/api/v2/extract` (docs/v2-jobs.md). The notes below describe the internal invoice pipeline only.
+
 # Invoice OCR v2: consuming results
 
 POST `/api/v2/ocr` with multipart `file` and optional `owner_tax_id`. A blank owner is allowed: an invoice may remain `unknown` because buy/sell is relative to the ledger owner. Never use that parameter to fill a missing ID on the source.

@@ -8,27 +8,28 @@ from app import invoice_v2 as v
 def test_100_simultaneous_jobs_then_overflow(tmp_path,monkeypatch):
     monkeypatch.setenv('V2_QUEUE_DB',str(tmp_path/'queue.db'))
     done=threading.Event(); entered=threading.Event();active=[]
-    def process(raw,owner,prompt):
+    def process(raw,params):
+        assert params=={'prompt':'read','include_evidence':False,'speed':'thorough'}
         active.append(1); assert len(active)==1; entered.set();done.wait(30);active.pop()
         return v.CustomResult(documents=[],page_count=0,processing_time=v.Timing(minutes=0,seconds=0,total_seconds=0))
-    monkeypatch.setattr(v,'process_raw',process,raising=False)
+    monkeypatch.setattr(v,'run_extract',process)
     b=io.BytesIO();Image.new('RGB',(48,48)).save(b,format='PNG');img=b.getvalue()
     with TestClient(v.app) as c:
         barrier=threading.Barrier(100)
         def submit(i):
-            barrier.wait(timeout=15);return c.post('/api/v2/jobs',files={'file':('doc.png',img,'image/png')},data={'prompt':'read'})
+            barrier.wait(timeout=15);return c.post('/api/v2/extract',files={'file':('doc.png',img,'image/png')},data={'prompt':'read'})
         try:
             with ThreadPoolExecutor(max_workers=100) as ex: rs=list(ex.map(submit,range(100)))
             assert {r.status_code for r in rs}=={202}; assert entered.wait(3)
             jobs=[r.json() for r in rs];assert len({j['job_id'] for j in jobs})==100
-            assert c.post('/api/v2/jobs',files={'file':('x.png',img)}).status_code==429
-            j=jobs[0];url='/api/v2/jobs/'+j['job_id']; auth={'Authorization':'Bearer '+j['token']}
+            assert c.post('/api/v2/extract',files={'file':('x.png',img)},data={'prompt':'read'}).status_code==429
+            j=jobs[0];assert j['status_url']=='/api/v2/extract/'+j['job_id'];url=j['status_url']; auth={'Authorization':'Bearer '+j['token']}
             assert c.get(url).status_code==404
             assert c.get(url,headers={'Authorization':'Bearer '+jobs[1]['token']}).status_code==404
         finally:done.set()
         for job in jobs:
             for _ in range(150):
-                r=c.get('/api/v2/jobs/'+job['job_id'],headers={'Authorization':'Bearer '+job['token']});assert r.status_code==200
+                r=c.get('/api/v2/extract/'+job['job_id'],headers={'Authorization':'Bearer '+job['token']});assert r.status_code==200
                 if r.json()['status']=='completed':break
                 time.sleep(.02)
             assert r.json()['result']['mode']=='custom'
@@ -42,7 +43,7 @@ def test_restart_recovers_running_job_and_releases_upload(tmp_path):
     path=tmp_path/'recovery.db'; gate=threading.BoundedSemaphore(1); gate.acquire()
     def process(raw,*args):raise HTTPException(422,'invalid_document')
     q=Queue(path,gate,process)
-    job=q.submit(UploadFile(io.BytesIO(b'%PDF-bad')),None,None);q.close()
+    job=q.submit(UploadFile(io.BytesIO(b'%PDF-bad')),{'prompt':'read'});q.close()
     with sqlite3.connect(path) as con:con.execute("UPDATE jobs SET state='running',attempts=1")
     gate.release();q=Queue(path,gate,process)
     try:
@@ -53,4 +54,47 @@ def test_restart_recovers_running_job_and_releases_upload(tmp_path):
         assert state['error']['detail']=='invalid_document'
         with sqlite3.connect(path) as con:
             assert con.execute('SELECT attempts,raw FROM jobs').fetchone()==(2,None)
+    finally:q.close()
+
+
+def test_only_queued_extract_routes_remain(tmp_path,monkeypatch):
+    monkeypatch.setenv('V2_QUEUE_DB',str(tmp_path/'routes.db'))
+    paths=set(v.app.openapi()['paths'])
+    assert paths=={'/api/v2/extract','/api/v2/extract/{job_id}'}
+    with TestClient(v.app) as c:
+        for url in ('/api/v2/ocr','/api/v2/jobs'):
+            assert c.post(url,files={'file':('x.png',b'x')}).status_code in (404,405)
+
+
+def test_extract_job_end_to_end_with_real_pipeline(tmp_path,monkeypatch):
+    import json
+    monkeypatch.setenv('V2_QUEUE_DB',str(tmp_path/'e2e.db'))
+    monkeypatch.setattr(v,'chat',lambda *a,**k: json.dumps({'fields':[{'name':'PO','value':'00042','evidence':'PO 00042'}],'warnings':[]}))
+    b=io.BytesIO();Image.new('RGB',(48,48)).save(b,format='PNG')
+    with TestClient(v.app) as c:
+        r=c.post('/api/v2/extract',files={'file':('doc.png',b.getvalue(),'image/png')},data={'prompt':'read PO'})
+        assert r.status_code==202 and r.headers['Location']==r.json()['status_url']
+        j=r.json()
+        for _ in range(200):
+            s=c.get(j['status_url'],headers={'Authorization':'Bearer '+j['token']}).json()
+            if s['status'] in ('completed','failed'):break
+            time.sleep(.02)
+        assert s['status']=='completed' and s['result']['documents'][0]['fields'][0]['value']=='00042'
+
+
+def test_legacy_queued_row_without_params_fails_cleanly(tmp_path):
+    import sqlite3
+    path=tmp_path/'legacy.db'
+    with sqlite3.connect(path) as con:
+        con.execute("""CREATE TABLE jobs(id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL, raw BLOB, owner TEXT, prompt TEXT, result TEXT, error TEXT, ended REAL, attempts INTEGER DEFAULT 0)""")
+        import hashlib
+        con.execute("INSERT INTO jobs(id,digest,state,raw) VALUES('old',?,'queued',x'00')",(hashlib.sha256(b't').hexdigest(),))
+    from app.v2_queue import Queue
+    q=Queue(path,threading.BoundedSemaphore(1),v.run_extract)
+    try:
+        for _ in range(100):
+            s=q.status('old','Bearer t')
+            if s['status']=='failed':break
+            time.sleep(.02)
+        assert s['error']=={'status_code':410,'detail':'job_route_removed'}
     finally:q.close()

@@ -324,7 +324,7 @@ gate=threading.BoundedSemaphore(1)
 @asynccontextmanager
 async def lifespan(api):
     path=os.getenv('V2_QUEUE_DB')
-    queue=Queue(path,gate,process_raw) if path else None
+    queue=Queue(path,gate,run_extract,'/api/v2/extract/') if path else None
     api.state.queue=queue
     try:yield
     finally:
@@ -428,36 +428,17 @@ def process_raw(raw,owner_tax_id,prompt,*,generic=False):
     except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
 
 
-Owner=Annotated[str|None,Form(pattern=r'^[0-9]{13}$')]
-Prompt=Annotated[str|None,Form(max_length=8000)]
-
-
-@app.post('/api/v2/ocr',response_model=Result|CustomResult)
-def ocr(file:Annotated[UploadFile,File()],owner_tax_id:Owner=None,prompt:Prompt=None):
-    input_mode(owner_tax_id,prompt)
-    if not gate.acquire(blocking=False):raise HTTPException(429,'v2_busy')
-    try:
-        raw=file.file.read(MAX_BYTES+1)
-        if len(raw)>MAX_BYTES:raise HTTPException(413,'upload_too_large')
-        return process_raw(raw,owner_tax_id,prompt)
-    finally:gate.release()
-
-
-@app.post('/api/v2/extract',response_model=CustomResult|dict|list,summary='Prompt-first OCR; optional typed output structure for nested JSON')
-def extract_general(file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=8000)],include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]= 'thorough'):
-    if not prompt.strip():raise HTTPException(422,'prompt_required')
-    if not gate.acquire(blocking=False):raise HTTPException(429,'v2_busy')
-    try:
-        raw=file.file.read(MAX_BYTES+1)
-        if len(raw)>MAX_BYTES:raise HTTPException(413,'upload_too_large')
-        from app.v2_shaped_extract import requested_shape, extract_shaped
-        try:shape=requested_shape(prompt)
-        except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
-        if shape:
-            try:return extract_shaped(raw,*shape,images,transcribe,chat,include_evidence=include_evidence,fast=speed in ('fast','adaptive'),adaptive=speed=='adaptive')
-            except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
-        return process_raw(raw,None,prompt.strip(),generic=True)
-    finally:gate.release()
+def run_extract(raw,params):
+    """Run one queued /api/v2/extract job. params were validated at submission."""
+    if not params:raise HTTPException(410,'job_route_removed')
+    prompt=params['prompt'];speed=params.get('speed','thorough')
+    from app.v2_shaped_extract import requested_shape, extract_shaped
+    try:shape=requested_shape(prompt)
+    except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
+    if shape:
+        try:return extract_shaped(raw,*shape,images,transcribe,chat,include_evidence=params.get('include_evidence',False),fast=speed in ('fast','adaptive'),adaptive=speed=='adaptive')
+        except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
+    return process_raw(raw,None,prompt,generic=True)
 
 
 def queue_service():
@@ -466,15 +447,19 @@ def queue_service():
     return q
 
 
-@app.post('/api/v2/jobs',status_code=202)
-def submit_job(response:Response,file:Annotated[UploadFile,File()],owner_tax_id:Owner=None,prompt:Prompt=None):
-    input_mode(owner_tax_id,prompt)
-    receipt=queue_service().submit(file,owner_tax_id,prompt)
+@app.post('/api/v2/extract',status_code=202,summary='Queue prompt-first OCR; poll GET /api/v2/extract/{job_id} with the returned token')
+def submit_extract(response:Response,file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=8000)],include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough'):
+    prompt=prompt.strip()
+    if not prompt:raise HTTPException(422,'prompt_required')
+    from app.v2_shaped_extract import requested_shape
+    try:requested_shape(prompt)
+    except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
+    receipt=queue_service().submit(file,{'prompt':prompt,'include_evidence':include_evidence,'speed':speed})
     response.headers['Cache-Control']='no-store';response.headers['Location']=receipt['status_url']
     return receipt
 
 
-@app.get('/api/v2/jobs/{job_id}')
-def job_status(job_id:str,response:Response,authorization:Annotated[str|None,Header()]=None):
+@app.get('/api/v2/extract/{job_id}')
+def extract_status(job_id:str,response:Response,authorization:Annotated[str|None,Header()]=None):
     response.headers['Cache-Control']='no-store'
     return queue_service().status(job_id,authorization)

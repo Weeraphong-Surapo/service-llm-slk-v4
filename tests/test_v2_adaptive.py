@@ -36,7 +36,6 @@ def test_adaptive_native_20_pages_no_reader_calls(monkeypatch):
         for i in range(1,21):
             p=doc.new_page();p.insert_text((30,60),'Asset ID: A'+str(i));p.insert_text((30,100),f'Grand total: {i}.00')
         raw=doc.tobytes()
-    response=TestClient(v.app).post('/api/v2/extract',files={'file':('fixture.pdf',raw)},data={'speed':'adaptive','include_evidence':'true','prompt':'Read both labels. Requested JSON structure: {"asset_id":string|null,"grand_total":number|null}'})
-    assert response.status_code==200
-    assert response.json()['result']==[{'asset_id':'A'+str(i),'grand_total':i} for i in range(1,21)]
-    assert len(response.json()['page_routes'])==20
+    response=v.run_extract(raw,{'speed':'adaptive','include_evidence':True,'prompt':'Read both labels. Requested JSON structure: {"asset_id":string|null,"grand_total":number|null}'})
+    assert response['result']==[{'asset_id':'A'+str(i),'grand_total':i} for i in range(1,21)]
+    assert len(response['page_routes'])==20

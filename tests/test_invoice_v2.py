@@ -26,11 +26,14 @@ def test_unknown_basis_and_owner_never_invent():
 
 
 def test_route_serializes_json_and_rejects_invalid_upload(monkeypatch):
-    client=TestClient(v.app); assert client.post('/api/v2/ocr',files={'file':('x.pdf',b'notpdf','application/pdf')}).status_code==422
+    import pytest
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:v.process_raw(b'notpdf',None,None)
+    assert e.value.status_code==422
     b=io.BytesIO(); Image.new('RGB',(100,100),'white').save(b,format='PNG')
     calls=[]
     def fake(img,owner):
         calls.append(img); return v.Candidate.model_validate(sample()),'1,070.00'
     monkeypatch.setattr(v,'extract',fake)
-    r=client.post('/api/v2/ocr',files={'file':('x.png',b.getvalue(),'image/png')}); assert r.status_code==200
-    assert r.json()['documents'][0]['review_required'] and len(calls)==1
+    r=v.process_raw(b.getvalue(),None,None).model_dump()
+    assert r['documents'][0]['review_required'] and len(calls)==1
