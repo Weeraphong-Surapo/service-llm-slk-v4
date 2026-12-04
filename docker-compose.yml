@@ -2,7 +2,7 @@ services:
   # Keep the service name and internal port used by the existing Coolify domain.
   ocr-api:
     platform: linux/amd64
-    image: ocr-engine-service:f630e17
+    image: ocr-engine-service:6d10125
     pull_policy: never
     restart: unless-stopped
     expose: ['8000']
