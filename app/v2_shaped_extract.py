@@ -67,7 +67,9 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
     from .v2_local_ocr import words_for
     pages=sources(raw,images,schema) if adaptive else ((None,im) for im in images(raw))
     routes=[]
+    page_images=[]
     for page,(native,im) in enumerate(pages,1):
+        page_images.append(im)
         if native is not None:
             out.append(native);routes.append({'page':page,'route':'native_text','reader_calls':0,'fallback_calls':0});continue
         if adaptive and (keys:=target_keys(schema)):
@@ -150,6 +152,10 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
         if rows is not None:corroborate_invoice(record,text,spatial[0])
         out.append(checked(schema,record))
     corrections=[]
+    if os.getenv('V2_TAXID_REREAD','1')!='0':
+        for page,rec in enumerate(out,1):
+            notes=reread_tax_ids(rec,page_images[page-1] if page-1<len(page_images) else None,chat)
+            if notes:corrections.append({'page':page,'changes':notes})
     if os.getenv('V2_POSTCHECK','1')!='0':
         import copy
         from .v2_postcheck import check
@@ -164,3 +170,35 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
     if corrections:envelope['corrections']=corrections
     if adaptive:envelope['page_routes']=routes
     return envelope if include_evidence else result
+
+TAXID_REGIONS={'seller':(0.0,0.38,'ผู้ขาย (บริษัทผู้ออกเอกสาร มักพิมพ์ตัวเล็กใต้ชื่อหรือที่อยู่ที่หัวกระดาษ)'),
+               'buyer':(0.0,0.6,'ผู้ซื้อ / ลูกค้า (อยู่ในกล่องข้อมูลลูกค้า นามผู้ซื้อ / Customer / Sold To)')}
+
+
+def reread_tax_ids(rec,im,chat):
+    """Re-read a missing/invalid/duplicated party tax id from a crop of the page; accept only a valid, distinct id."""
+    from .v2_postcheck import valid_tax_id,_tax,_digits
+    if not isinstance(rec,dict) or not im:return []
+    notes=[]
+    sides=[x.strip() for x in os.getenv('V2_TAXID_REREAD_SIDES','seller').split(',') if x.strip()]
+    for side,other in (('seller','buyer'),('buyer','seller')):
+        if side not in sides:continue
+        d,k=_tax(rec,side);od,ok_=_tax(rec,other)
+        if d is None:continue
+        cur=d.get(k);other_id=_digits(od.get(ok_)) if od is not None else ''
+        if isinstance(cur,str) and valid_tax_id(cur) and _digits(cur)!=other_id:continue
+        top,bottom,where=TAXID_REGIONS[side]
+        try:
+            with Image.open(io.BytesIO(im)) as source:
+                w,h=source.size;crop=source.crop((0,int(h*top),w,int(h*bottom)));crop.thumbnail((1800,1800))
+                buf=io.BytesIO();crop.convert('RGB').save(buf,format='PNG')
+            avoid=f' ห้ามตอบเลข {other_id} เพราะเป็นของอีกฝ่าย' if other_id else ''
+            sub=object_shape({'tax_id':{'anyOf':[{'type':'string'},{'type':'null'}]}})
+            reply=chat(os.getenv('V2_STRUCTURER','qwen3-vl:8b-instruct'),base64.b64encode(buf.getvalue()).decode(),
+                       [{'role':'user','content':f'ภาพนี้เป็นส่วนบนของใบกำกับภาษีหรือใบเสร็จ อ่านเลขประจำตัวผู้เสียภาษี 13 หลักของ{where} คงตัวเลขตามที่พิมพ์ทุกหลัก ถ้าไม่เห็นชัดให้ตอบ null{avoid}'}],sub)
+            got=json.loads(reply).get('tax_id')
+        except (ValueError,TypeError,OSError,HTTPException):continue
+        if isinstance(got,str) and valid_tax_id(got) and _digits(got)!=other_id and _digits(got)!=_digits(cur):
+            notes.append({'field':'tax_id','from':cur,'to':_digits(got),'reason':f'{side}_tax_id_reread_from_crop'});d[k]=_digits(got)
+    return notes
+

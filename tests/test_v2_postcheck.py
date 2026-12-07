@@ -91,3 +91,40 @@ def test_line_discount_and_thousand_separator():
     assert check(p)==[] and p['items'][0]['quantity']==125          # 10% line discount is consistent
     p=page(items=[{'description':'ring','quantity':1200,'unit_price':2500,'amount':3000}],summary={'total_amount':3000,'discount':0,'vat_amount':210,'grand_total':3210})
     n=check(p);assert p['items'][0]['unit_price']==2.5 and n[0]['reason']=='unit_price_thousand_separator_misread'
+
+
+def test_check_digit_rule():
+    from app.v2_postcheck import valid_tax_id
+    assert valid_tax_id('0105549135760') and valid_tax_id('0 1055 49135 76 0') and not valid_tax_id('0105549135960') and not valid_tax_id('0-2421-1543')
+    p=page(seller={'tax_id':'0-2421-1543'});check(p);assert p['seller']['tax_id'] is None
+
+
+def _img():
+    import io
+    from PIL import Image
+    b=io.BytesIO();Image.new('RGB',(200,300),'white').save(b,format='PNG');return b.getvalue()
+
+
+def test_reread_fills_missing_seller_and_rejects_invalid_or_duplicate(monkeypatch):
+    monkeypatch.setenv('V2_TAXID_REREAD_SIDES','seller,buyer')
+    import json
+    from app.v2_shaped_extract import reread_tax_ids
+    answers=iter(['0745562010422'])
+    rec={'seller':{'tax_id':None},'buyer':{'tax_id':'0105549135760'}}
+    n=reread_tax_ids(rec,_img(),lambda *a,**k:json.dumps({'tax_id':next(answers)}))
+    assert rec['seller']['tax_id']=='0745562010422' and n[0]['reason']=='seller_tax_id_reread_from_crop'
+    for bad in ('0745562010421','0105549135760',None):          # bad check digit / same as buyer / nothing
+        rec={'seller':{'tax_id':None},'buyer':{'tax_id':'0105549135760'}}
+        assert reread_tax_ids(rec,_img(),(lambda b:lambda *a,**k:json.dumps({'tax_id':b}))(bad))==[] and rec['seller']['tax_id'] is None
+
+
+def test_reread_fixes_buyer_id_copied_into_seller_and_skips_good_pages(monkeypatch):
+    monkeypatch.setenv('V2_TAXID_REREAD_SIDES','seller,buyer')
+    import json
+    from app.v2_shaped_extract import reread_tax_ids
+    calls=[]
+    def chat(model,img,messages,schema):calls.append(messages[0]['content']);return json.dumps({'tax_id':'0745562010422'})
+    rec={'seller':{'tax_id':'0105549135760'},'buyer':{'tax_id':'0105549135760'}}
+    reread_tax_ids(rec,_img(),chat);assert rec['seller']['tax_id']=='0745562010422' and 'ห้ามตอบเลข 0105549135760' in calls[0]
+    calls.clear();rec={'seller':{'tax_id':'0745562010422'},'buyer':{'tax_id':'0105549135760'}}
+    assert reread_tax_ids(rec,_img(),chat)==[] and calls==[]       # both valid and distinct: no extra model call

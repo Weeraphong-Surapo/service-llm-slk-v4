@@ -26,6 +26,15 @@ def _digits(s):
     return re.sub(r'\D', '', s) if isinstance(s, str) else ''
 
 
+def valid_tax_id(s):
+    """Thai 13-digit tax id with a valid check digit (mod-11)."""
+    d = _digits(s)
+    if len(d) != 13:
+        return False
+    total = sum(int(d[i]) * (13 - i) for i in range(12))
+    return (11 - total % 11) % 10 == int(d[12])
+
+
 def _decimals(v):
     s = repr(float(v))
     return len(s.split('.')[1].rstrip('0')) if '.' in s else 0
@@ -58,9 +67,13 @@ def check(record):
             notes.append({'field': k, 'from': d.get(k), 'to': v, 'reason': why})
             d[k] = v
 
-    # 1. Buyer tax id copied from the seller.
+    # 0. A tax id whose check digit fails is certainly misread.
     sd, sk = _tax(record, 'seller')
     bd, bk = _tax(record, 'buyer')
+    for d_, k_ in ((sd, sk), (bd, bk)):
+        if d_ is not None and isinstance(d_.get(k_), str) and d_.get(k_).strip() and not valid_tax_id(d_.get(k_)):
+            set_(d_, k_, None, 'tax_id_check_digit_invalid')
+    # 1. Buyer tax id copied from the seller.
     seller_id, buyer_id = (_digits(sd.get(sk)) if sd else ''), (_digits(bd.get(bk)) if bd else '')
     if bd and buyer_id and buyer_id == seller_id:
         # One of the two was copied from the other, but which one cannot be derived from the page.
