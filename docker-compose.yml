@@ -2,7 +2,7 @@ services:
   # Keep the service name and internal port used by the existing Coolify domain.
   ocr-api:
     platform: linux/amd64
-    image: ocr-engine-service:175e987
+    image: ocr-engine-service:234f401
     pull_policy: never
     restart: unless-stopped
     expose: ['8000']
@@ -19,6 +19,8 @@ services:
       V2_KEEP_ALIVE: ${V2_KEEP_ALIVE:-10m}
       # Jobs processed at once. >1 needs OLLAMA_NUM_PARALLEL>=same on the Ollama server.
       V2_CONCURRENCY: ${V2_CONCURRENCY:-1}
+      # Post-extraction consistency checks (VAT/grand total, tax ids, fuel rows). 0 = off (rollback switch).
+      V2_POSTCHECK: ${V2_POSTCHECK:-1}
     volumes:
       - invoice-queue:/var/lib/invoice-queue
     networks:
