@@ -23,10 +23,10 @@ LOG = logging.getLogger(__name__)
 
 
 class Queue:
-    def __init__(self, path, gpu_gate, process, status_prefix='/api/v2/extract/'):
+    def __init__(self, path, gpu_gate, process, status_prefix='/api/v2/extract/', history=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.gate, self.process, self.prefix = gpu_gate, process, status_prefix
+        self.gate, self.process, self.prefix, self.history = gpu_gate, process, status_prefix, history
         self.stop, self.wake = threading.Event(), threading.Event()
         self.io = threading.BoundedSemaphore(4)
         with self.db() as c:
@@ -51,18 +51,32 @@ class Queue:
     def close(self):
         self.stop.set(); self.wake.set(); self.thread.join(timeout=3)
 
+    def _hist(self,event,*args):
+        if self.history is None:return
+        try:getattr(self.history,event)(*args)
+        except Exception:LOG.exception('History hook %s failed',event)
+
     def submit(self,file,client,params):
+        try:return self._submit(file,client,params)
+        except HTTPException as exc:
+            self._hist('rejected',client,getattr(file,'filename',None),getattr(file,'_raw_seen',None),file.size,params,exc.status_code,exc.detail)
+            raise
+
+    def _submit(self,file,client,params):
         if file.size is not None and file.size>MAX_BYTES:raise HTTPException(413,'upload_too_large')
         with self.io, self.db() as c:
             c.execute('BEGIN IMMEDIATE')
             if c.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running','cancelling')").fetchone()[0]>=MAX_JOBS:
                 raise HTTPException(429,'v2_queue_full',headers={'Retry-After':'10'})
             raw=file.file.read(MAX_BYTES+1)
+            try:file._raw_seen=raw[:MAX_BYTES]
+            except AttributeError:pass
             if len(raw)>MAX_BYTES:raise HTTPException(413,'upload_too_large')
             if not raw.startswith((b'%PDF-',b'\x89PNG\r\n\x1a\n',b'\xff\xd8\xff')):raise HTTPException(422,'invalid_document')
             job=uuid.uuid4().hex
             c.execute("INSERT INTO jobs(id,digest,state,raw,params) VALUES(?,?,'queued',?,?)",
                       (job,client,raw,json.dumps(params)))
+        self._hist('submitted',job,client,raw,params,getattr(file,'filename',None))
         self.wake.set();return {'job_id':job,'status_url':self.prefix+job}
 
     def status(self,job,client):
@@ -84,6 +98,7 @@ class Queue:
             state=r['state']
             if state=='queued':
                 c.execute("UPDATE jobs SET state='cancelled',ended=?,raw=NULL,params=NULL WHERE id=?",(time.time(),job));state='cancelled'
+                self._hist('finished',job,'cancelled')
             elif state=='running':
                 c.execute("UPDATE jobs SET state='cancelling' WHERE id=?",(job,));state='cancelling'
             elif state not in ('cancelling','cancelled'):
@@ -98,9 +113,13 @@ class Queue:
                 except BlockingIOError:self.stop.wait(.5)
             else:return
             with self.db() as c:
+                gone=[r[0] for r in c.execute("SELECT id FROM jobs WHERE state='cancelling'")]
+                dead=[r[0] for r in c.execute("SELECT id FROM jobs WHERE state='running' AND attempts>=2")]
                 c.execute("UPDATE jobs SET state='cancelled',raw=NULL,params=NULL,ended=? WHERE state='cancelling'",(time.time(),))
                 c.execute("UPDATE jobs SET state='queued' WHERE state='running' AND attempts<2")
                 c.execute("UPDATE jobs SET state='failed',raw=NULL,prompt=NULL,owner=NULL,params=NULL,ended=?,error=? WHERE state='running'",(time.time(),json.dumps('worker_interrupted')))
+            for j in gone:self._hist('finished',j,'cancelled')
+            for j in dead:self._hist('finished',j,'failed',None,json.dumps('worker_interrupted'))
             gc=0
             while not self.stop.is_set():
                 try:
@@ -125,6 +144,7 @@ class Queue:
             if head is None:return None
             c.execute("UPDATE jobs SET state='running',attempts=attempts+1,started=? WHERE id=?",(time.time(),head['id']))
             r=c.execute('SELECT raw,params FROM jobs WHERE id=?',(head['id'],)).fetchone()
+        self._hist('started',head['id'])
         return head['id'],r['raw'],r['params']
 
     def run_claimed(self,job,raw,params_json):
@@ -143,3 +163,4 @@ class Queue:
         with self.db() as c:
             if c.execute("SELECT state FROM jobs WHERE id=?",(job,)).fetchone()['state']=='cancelling':state,result,error='cancelled',None,None
             c.execute('UPDATE jobs SET state=?,ended=?,result=?,error=?,raw=NULL,owner=NULL,prompt=NULL,params=NULL WHERE id=?',(state,time.time(),result,error,job))
+        self._hist('finished',job,state,result,error)

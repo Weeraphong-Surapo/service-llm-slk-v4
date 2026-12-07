@@ -62,7 +62,7 @@ def test_restart_recovers_running_job_and_releases_upload(tmp_path):
 def test_only_queued_extract_routes_remain(tmp_path,monkeypatch):
     monkeypatch.setenv('V2_QUEUE_DB',str(tmp_path/'routes.db'))
     paths=set(v.app.openapi()['paths'])
-    assert paths=={'/api/v2/extract','/api/v2/extract/{job_id}','/api/v2/extract/{job_id}/cancel'}
+    assert paths=={'/api/v2/extract','/api/v2/extract/{job_id}','/api/v2/extract/{job_id}/cancel','/api/v2/admin/history','/api/v2/admin/history/{job_id}','/api/v2/admin/summary/daily'}
     with TestClient(v.app,headers=KEY) as c:
         for url in ('/api/v2/ocr','/api/v2/jobs'):
             assert c.post(url,files={'file':('x.png',b'x')}).status_code in (404,405)

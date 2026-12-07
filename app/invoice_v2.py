@@ -1,5 +1,6 @@
 """Standalone v2 ASGI application; no Paddle startup or dependency on v1 routes."""
 import base64
+from pathlib import Path
 import html
 import io
 import json
@@ -17,12 +18,13 @@ import hmac
 from fastapi import Depends, Response
 from fastapi.security import APIKeyHeader
 from app.v2_queue import Queue, MAX_BYTES
+from app.v2_history import History
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
 import pymupdf
 from PIL import Image, ImageOps, UnidentifiedImageError
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 from app.v2_local_ocr import corroborate_id, item_box, words_for
 from app.v2_item_evidence import recover_item_evidence
@@ -334,8 +336,13 @@ gate=threading.BoundedSemaphore(max(1,int(os.getenv('V2_CONCURRENCY','1'))))
 @asynccontextmanager
 async def lifespan(api):
     path=os.getenv('V2_QUEUE_DB')
-    queue=Queue(path,gate,run_extract,'/api/v2/extract/') if path else None
-    api.state.queue=queue
+    history=None
+    if path:
+        try:history=History(os.getenv('V2_HISTORY_DB') or str(Path(path).with_name('history.sqlite')),
+                            os.getenv('V2_VERSION'),os.getenv('V2_STRUCTURER','qwen3-vl:8b-instruct'))
+        except Exception:logging.getLogger(__name__).exception('History store unavailable; OCR continues without it')
+    queue=Queue(path,gate,run_extract,'/api/v2/extract/',history) if path else None
+    api.state.queue=queue;api.state.history=history
     try:yield
     finally:
         if queue:queue.close()
@@ -478,12 +485,17 @@ def queue_service():
 
 @app.post('/api/v2/extract',status_code=202,summary='Queue prompt-first OCR; poll GET /api/v2/extract/{job_id}')
 def submit_extract(response:Response,client:Client,file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=MAX_PROMPT_CHARS)],include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough'):
-    prompt=prompt.strip()
-    if not prompt:raise HTTPException(422,'prompt_required')
+    prompt=prompt.strip();params={'prompt':prompt,'include_evidence':include_evidence,'speed':speed}
     from app.v2_shaped_extract import requested_shape
-    try:requested_shape(prompt)
-    except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
-    receipt=queue_service().submit(file,client,{'prompt':prompt,'include_evidence':include_evidence,'speed':speed})
+    try:
+        if not prompt:raise HTTPException(422,'prompt_required')
+        try:requested_shape(prompt)
+        except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
+    except HTTPException as exc:
+        h=getattr(app.state,'history',None)
+        if h:h.rejected(client,file.filename,None,file.size,params,exc.status_code,exc.detail)
+        raise
+    receipt=queue_service().submit(file,client,params)
     response.headers['Cache-Control']='no-store';response.headers['Location']=receipt['status_url']
     return receipt
 
@@ -498,3 +510,42 @@ def extract_status(job_id:str,response:Response,client:Client):
 def extract_cancel(job_id:str,response:Response,client:Client):
     response.headers['Cache-Control']='no-store'
     return queue_service().cancel(job_id,client)
+
+
+# ---- admin: permanent OCR history -------------------------------------------------
+def admin_client(key:Annotated[str|None,Depends(api_key_header)]=None):
+    """Admin keys come from V2_ADMIN_KEYS (comma-separated), separate from client keys; none configured = locked."""
+    keys=[k.strip() for k in os.getenv('V2_ADMIN_KEYS','').split(',') if k.strip()]
+    if not keys:raise HTTPException(503,'admin_keys_not_configured')
+    given=(key or '').strip()
+    if not given or not any(hmac.compare_digest(given.encode(),k.encode()) for k in keys):
+        raise HTTPException(401,'invalid_admin_key',headers={'WWW-Authenticate':'ApiKey'})
+
+
+Admin=Annotated[None,Depends(admin_client)]
+Day=Annotated[str|None,Query(pattern=r'^\d{4}-\d{2}-\d{2}$',description='YYYY-MM-DD (Asia/Bangkok)')]
+
+
+def history_service():
+    h=getattr(app.state,'history',None)
+    if h is None:raise HTTPException(503,'history_unavailable')
+    return h
+
+
+@app.get('/api/v2/admin/history',summary='OCR history, newest first (admin)')
+def admin_history(_:Admin,date_from:Day=None,date_to:Day=None,
+                  status:Annotated[Literal['queued','running','cancelling','completed','failed','cancelled','rejected']|None,Query()]=None,
+                  limit:Annotated[int,Query(ge=1,le=1000)]=100,offset:Annotated[int,Query(ge=0)]=0):
+    return history_service().list(date_from,date_to,status,limit,offset)
+
+
+@app.get('/api/v2/admin/history/{job_id}',summary='One job history record (admin)')
+def admin_history_job(job_id:str,_:Admin):
+    r=history_service().get(job_id)
+    if r is None:raise HTTPException(404,'job_not_found')
+    return r
+
+
+@app.get('/api/v2/admin/summary/daily',summary='Daily totals: jobs, pages, error rate, seconds per page, sum-check pass rate (admin)')
+def admin_daily(_:Admin,date_from:Day=None,date_to:Day=None):
+    return history_service().daily(date_from,date_to)
