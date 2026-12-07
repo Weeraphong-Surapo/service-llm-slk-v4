@@ -149,7 +149,18 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
                 if include_evidence:evidence.append({'no':row['no'],'full':original,'second_page_read':labels[i] if len(rows)==len(labels) else None,'description':row['description'],'status':'corroborated' if row['description'] else 'needs_review'})
         if rows is not None:corroborate_invoice(record,text,spatial[0])
         out.append(checked(schema,record))
+    corrections=[]
+    if os.getenv('V2_POSTCHECK','1')!='0':
+        import copy
+        from .v2_postcheck import check
+        for page,rec in enumerate(out,1):
+            before=copy.deepcopy(rec);notes=check(rec)
+            if not notes:continue
+            try:checked(schema,rec)
+            except ValueError:out[page-1]=before;continue   # a fix would break the caller's schema: keep the original
+            corrections.append({'page':page,'changes':notes})
     result=out[0] if len(out)==1 else out
     envelope={'result':result,'description_audit':audit}
+    if corrections:envelope['corrections']=corrections
     if adaptive:envelope['page_routes']=routes
     return envelope if include_evidence else result
