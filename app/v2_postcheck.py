@@ -6,6 +6,7 @@ page; a value that contradicts the rest and cannot be derived is set to null (re
 instead of being guessed. Every change is reported.
 """
 import math
+import os
 import re
 
 FUEL = re.compile(r'diesel|gasohol|benzin|e20|e85|ดีเซล|เบนซิน|แก๊สโซฮอล|โซฮอล์|น้ำมัน', re.I)
@@ -62,8 +63,17 @@ def check(record):
     bd, bk = _tax(record, 'buyer')
     seller_id, buyer_id = (_digits(sd.get(sk)) if sd else ''), (_digits(bd.get(bk)) if bd else '')
     if bd and buyer_id and buyer_id == seller_id:
-        set_(bd, bk, None, 'buyer_tax_id_equals_seller')
-        buyer_id = ''
+        # One of the two was copied from the other, but which one cannot be derived from the page.
+        mode = os.getenv('V2_POSTCHECK_SAME_TAX', 'flag')
+        if mode == 'null_both':
+            set_(bd, bk, None, 'buyer_and_seller_tax_id_identical')
+            set_(sd, sk, None, 'buyer_and_seller_tax_id_identical')
+            buyer_id = seller_id = ''
+        elif mode == 'null_buyer':
+            set_(bd, bk, None, 'buyer_tax_id_equals_seller')
+            buyer_id = ''
+        else:
+            notes.append({'field': 'tax_id', 'from': bd.get(bk), 'to': bd.get(bk), 'reason': 'buyer_and_seller_tax_id_identical_review'})
 
     # 2. Document number that is really a tax id or a name/address fragment.
     for k in DOC_KEYS:
@@ -85,7 +95,15 @@ def check(record):
                 amounts.append(a)
             if not (_num(q) and _num(u) and _num(a)) or a == 0:
                 continue
-            if abs(q * u - a) > max(1.0, abs(a) * 0.01):
+            gross_row = q * u
+            if abs(gross_row - a) > max(1.0, abs(a) * 0.01):
+                pct = (1 - a / gross_row) * 100 if gross_row else None
+                if pct is not None and 0 < pct <= 50 and abs(pct - round(pct)) < 0.05:
+                    continue  # a whole-percent line discount (e.g. 10%): the printed values are consistent
+                if abs(q * u / 1000 - a) <= max(0.01, abs(a) * 0.001):
+                    # "2.500" read as 2500: a thousands-separator misread of the unit price
+                    set_(row, 'unit_price', round(u / 1000, 6), 'unit_price_thousand_separator_misread')
+                    continue
                 set_(row, 'quantity', None, 'quantity_x_unit_price_does_not_match_amount')
                 set_(row, 'unit_price', None, 'quantity_x_unit_price_does_not_match_amount')
             elif FUEL.search(str(row.get('description') or '')) and _decimals(u) == 3 and _decimals(q) <= 2:

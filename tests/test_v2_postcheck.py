@@ -33,7 +33,8 @@ def test_vat_that_fits_neither_rule_is_left_alone():
 
 
 def test_buyer_equal_seller_and_bad_document_numbers():
-    p=page(buyer={'tax_id':'0105554032248'});check(p);assert p['buyer']['tax_id'] is None
+    p=page(buyer={'tax_id':'0105554032248'});n=check(p)
+    assert p['buyer']['tax_id']=='0105554032248' and n[0]['reason']=='buyer_and_seller_tax_id_identical_review'   # flag only (default)
     for bad in ('0105554032248','00001-บริษัท ภารกิจ จำกัด'):
         p=page(document_number=bad);check(p);assert p['document_number'] is None
     p=page(document_number='TI2607-02757');assert check(p)==[]
@@ -76,3 +77,17 @@ def test_corrections_reported_in_evidence_envelope(monkeypatch):
     monkeypatch.setenv('V2_POSTCHECK','0')
     r=extract_shaped(b'',task,schema,lambda _:[b.getvalue()],lambda _:'',chat,include_evidence=True)
     assert r['result']['summary']['grand_total']==7280 and 'corrections' not in r
+
+
+def test_identical_tax_ids_modes(monkeypatch):
+    monkeypatch.setenv('V2_POSTCHECK_SAME_TAX','null_both')
+    p=page(buyer={'tax_id':'0105554032248'});check(p);assert p['buyer']['tax_id'] is None and p['seller']['tax_id'] is None
+    monkeypatch.setenv('V2_POSTCHECK_SAME_TAX','null_buyer')
+    p=page(buyer={'tax_id':'0105554032248'});check(p);assert p['buyer']['tax_id'] is None and p['seller']['tax_id']=='0105554032248'
+
+
+def test_line_discount_and_thousand_separator():
+    p=page(items=[{'description':'pad','quantity':125,'unit_price':38,'amount':4275}],summary={'total_amount':4275,'discount':0,'vat_amount':299.25,'grand_total':4574.25})
+    assert check(p)==[] and p['items'][0]['quantity']==125          # 10% line discount is consistent
+    p=page(items=[{'description':'ring','quantity':1200,'unit_price':2500,'amount':3000}],summary={'total_amount':3000,'discount':0,'vat_amount':210,'grand_total':3210})
+    n=check(p);assert p['items'][0]['unit_price']==2.5 and n[0]['reason']=='unit_price_thousand_separator_misread'
