@@ -22,7 +22,8 @@ def test_whitespace_default_and_prompt_limit(monkeypatch):
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as e:v.process_raw(b'bad',None,'  ')
     assert e.value.status_code==422
-    r=TestClient(v.app,headers=KEY).post('/api/v2/extract',files={'file':('bad.pdf',b'bad')},data={'prompt':'x'*8001});assert r.status_code==422 and isinstance(r.json()['detail'],list)
+    r=TestClient(v.app,headers=KEY).post('/api/v2/extract',files={'file':('bad.pdf',b'bad')},data={'prompt':'x'*12001});assert r.status_code==422 and isinstance(r.json()['detail'],list)
+    r=TestClient(v.app,headers=KEY).post('/api/v2/extract',files={'file':('bad.pdf',b'bad')},data={'prompt':'ก'*12000});assert r.status_code!=422
 
 
 def test_named_ar_export_request_extracts_invoice_source_not_workbook(monkeypatch):

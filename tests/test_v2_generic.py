@@ -17,5 +17,5 @@ def test_generic_prompt_typed_fields_and_no_profile_switch(monkeypatch):
 
 def test_generic_requires_nonblank_prompt():
     c=TestClient(v.app,headers=KEY)
-    for data in ({},{'prompt':'   '},{'prompt':'x'*8001}):
+    for data in ({},{'prompt':'   '},{'prompt':'x'*12001}):
         assert c.post('/api/v2/extract',files={'file':('f.png',b'x')},data=data).status_code==422

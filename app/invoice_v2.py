@@ -465,6 +465,9 @@ def api_client(key:Annotated[str|None,Depends(api_key_header)]=None):
 
 
 Client=Annotated[str,Depends(api_client)]
+# Thai text is ~0.53 tokens/char on qwen3-vl: 12,000 chars ≈ 6,300 tokens, leaving room for the
+# page image and the JSON answer inside the 16,384-token context.
+MAX_PROMPT_CHARS=12000
 
 
 def queue_service():
@@ -474,7 +477,7 @@ def queue_service():
 
 
 @app.post('/api/v2/extract',status_code=202,summary='Queue prompt-first OCR; poll GET /api/v2/extract/{job_id}')
-def submit_extract(response:Response,client:Client,file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=8000)],include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough'):
+def submit_extract(response:Response,client:Client,file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=MAX_PROMPT_CHARS)],include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough'):
     prompt=prompt.strip()
     if not prompt:raise HTTPException(422,'prompt_required')
     from app.v2_shaped_extract import requested_shape
