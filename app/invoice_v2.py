@@ -449,6 +449,9 @@ def run_extract(raw,params):
     """Run one queued /api/v2/extract job. params were validated at submission."""
     if not params:raise HTTPException(410,'job_route_removed')
     prompt=params['prompt'];speed=params.get('speed','thorough')
+    # The full-page reader is a second model; with both on one GPU Ollama swaps
+    # them under load and the GPU idles. V2_FORCE_FAST=0 restores per-request speed.
+    if os.getenv('V2_FORCE_FAST','1')!='0':speed='fast'
     from app.v2_shaped_extract import requested_shape, extract_shaped
     try:shape=requested_shape(prompt)
     except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc

@@ -29,6 +29,7 @@ def test_do_not_take_payment_or_subtotal_as_total():
 
 
 def test_adaptive_native_20_pages_no_reader_calls(monkeypatch):
+    monkeypatch.setenv('V2_FORCE_FAST','0')
     from fastapi.testclient import TestClient
     from app import invoice_v2 as v
     monkeypatch.setattr(v,'chat',lambda *a,**k: (_ for _ in ()).throw(AssertionError('unexpected model call')))
