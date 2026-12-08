@@ -222,20 +222,59 @@ def keep_alive():
     return int(v) if v.lstrip('-').isdigit() else v
 
 
+class Looping(Exception):
+    """The structurer started repeating the same short text instead of finishing the JSON."""
+
+
+def looping(text,span=300,max_unit=80):
+    """True when the last `span`+ characters are one unit of at most `max_unit` characters repeated."""
+    if len(text)<span:return False
+    for p in range(1,max_unit+1):
+        n=span//p+1
+        if len(text)>=p*n and text[-p*n:]==text[-p:]*n:return True
+    return False
+
+
+def read_stream(resp,limit=180):
+    """Collect an Ollama NDJSON stream; stop early on a repetition loop.
+    `limit` keeps the whole-call budget of the non-streaming path."""
+    content='';last={};count=0;deadline=time.monotonic()+limit
+    for line in resp:
+        if time.monotonic()>deadline:raise TimeoutError()
+        if not line.strip():continue
+        last=json.loads(line);content+=(last.get('message') or {}).get('content','');count+=1
+        if count%32==0 and looping(content):raise Looping()
+        if last.get('done'):break
+    if looping(content):raise Looping()
+    return {**last,'message':{'content':content}}
+
+
 def chat(model, img, messages, schema=None, *, extended=False):
+    # Structured calls can fall into a loop that repeats a phrase until the token
+    # limit. Retry once with a repeat penalty; normal calls never get the penalty.
+    try:return _chat(model,img,messages,schema,extended=extended)
+    except (OutputLimit,Looping) as exc:
+        if not schema:raise
+        logging.getLogger(__name__).warning('v2 structurer %s model=%s; retry with repeat penalty','loop' if isinstance(exc,Looping) else 'length',model)
+    try:return _chat(model,img,messages,schema,extended=extended,penalty=True)
+    except Looping as exc:raise OutputLimit() from exc
+
+
+def _chat(model, img, messages, schema=None, *, extended=False, penalty=False):
     messages[-1]['images']=[img];body=dict(model=model,messages=messages,stream=False,keep_alive=keep_alive(),options=dict(temperature=0,num_ctx=8192,num_predict=3072))
     if extended:
         body['options'].update(num_ctx=16384,num_predict=6144)
     if schema:
-        body.update(format=schema,think=False)
+        body.update(format=schema,think=False,stream=True)
         # Vision tokens + Thai instructions and reasoning must leave space for JSON.
         body['options'].update(num_ctx=16384,num_predict=8192)
+        if penalty:body['options'].update(repeat_penalty=1.1,repeat_last_n=128)
     url=os.getenv('V2_OLLAMA_URL','http://ollama:11434').rstrip('/')+'/api/chat'
     try:
         req=Request(url,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
         for attempt in (1,2):
             try:
-                with urlopen(req,timeout=180) as resp:result=json.load(resp)
+                with urlopen(req,timeout=180) as resp:result=read_stream(resp) if body['stream'] else json.load(resp)
                 break
             except HTTPError as exc:
                 code=exc.code

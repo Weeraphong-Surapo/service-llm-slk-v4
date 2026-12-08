@@ -38,3 +38,43 @@ def test_failure_is_bounded_and_classified(monkeypatch,events,status,detail):
     calls,run=invoke(monkeypatch,events)
     with pytest.raises(HTTPException) as e: run()
     assert (e.value.status_code,e.value.detail)==(status,detail);assert len(calls)==len(events)
+
+
+def _stream(chunks):
+    lines=[json.dumps({'message':{'content':c},'done':False}) for c in chunks]+[json.dumps({'message':{'content':''},'done':True,'done_reason':'stop'})]
+    return io.BytesIO(('\n'.join(lines)+'\n').encode())
+
+
+def test_looping_detects_repeated_phrase_only():
+    assert v.looping('{"a":"x'+' รวม 3 รายการ'*40)
+    assert v.looping('{"a":"'+'\n'*400)
+    assert not v.looping(json.dumps([{'no':i,'amount':'18.69','discount':'0.00'} for i in range(40)]))
+
+
+def test_structured_loop_retries_once_with_repeat_penalty(monkeypatch):
+    seen=[]
+    def simulate(req,timeout):
+        body=json.loads(req.data);seen.append(body)
+        if len(seen)==1:return _stream(['{"description":"งาน']+[' รวม 3 รายการ']*200)
+        return _stream(['{"description":','"งาน"}'])
+    monkeypatch.setattr(v,'urlopen',simulate)
+    out=v.chat('m','png',[{'role':'user','content':'x'}],{'type':'object'})
+    assert out=='{"description":"งาน"}' and len(seen)==2
+    assert seen[0]['stream'] and 'repeat_penalty' not in seen[0]['options']
+    assert seen[1]['options']['repeat_penalty']==1.1
+
+
+def test_structured_loop_twice_is_incomplete_output(monkeypatch):
+    monkeypatch.setattr(v,'urlopen',lambda req,timeout:_stream(['{"d":"']+['ab']*400))
+    with pytest.raises(HTTPException) as e:v.chat('m','png',[{'role':'user','content':'x'}],{'type':'object'})
+    assert e.value.detail=='v2_incomplete_model_output'
+
+
+def test_structured_length_retries_with_penalty(monkeypatch):
+    seen=[]
+    def simulate(req,timeout):
+        seen.append(json.loads(req.data))
+        if len(seen)==1:return io.BytesIO(json.dumps({'message':{'content':'{"a":'},'done':True,'done_reason':'length'}).encode())
+        return _stream(['{"a":1}'])
+    monkeypatch.setattr(v,'urlopen',simulate)
+    assert v.chat('m','png',[{'role':'user','content':'x'}],{'type':'object'})=='{"a":1}' and len(seen)==2
