@@ -146,10 +146,18 @@ receipts, thermal fuel receipts; plus blurred, 2.5° skewed and 45 % downscaled 
 | B OCR only | 570 (85.7 %) | 65 | 52/84 | 133/168 | 304/329 | 0.202 | 10.7 / 18.0 | 15.1 |
 | C hybrid | 606 (91.1 %) | 45 | 71/84 | 145/168 | 308/329 | 0.110 | 19.2 / 35.5 | 8.4 |
 | D hybrid, mapper sees image | 618 (92.9 %) | 38 | 65/84 | 152/168 | 317/329 | 0.103 | 31.1 / 56.8 | 5.6 |
-| **E auto + OCR verify** | **636 (95.6 %)** | **19** | **75/84** | **159/168** | **319/329** | **0.058** | 21.0 / 36.3 | 7.9 |
+| E auto + OCR verify (first release) | 636 (95.6 %) | 19 | 75/84 | 159/168 | 319/329 | 0.058 | 21.0 / 36.3 | 7.9 |
+| **E + crop re-reads (current)** | **642 (96.5 %)** | **17** | **75/84** | **163/168** | **320/329** | **0.042** | 21.5 / 35.6 | 7.9 |
 
-E by image quality: clean 289/305, blur 118/120, skew 111/120, small 118/120.
-E by type: tax invoice 580/599, receipt 29/33, fuel receipt 27/33.
+Current E by image quality: clean 293/305, blur 119/120, skew 113/120, small 117/120.
+Current E by type: tax invoice 584/599, receipt 30/33, fuel receipt 28/33.
+
+The current release adds, on the vlm path: the second printed tax id goes to the empty party when the
+issuer's id is printed above it; the buyer's id is moved out of the seller field when OCR shows it under
+the buyer label; and at most `V2_VERIFY_MAX_CROPS` (2) crop re-reads per page for a faint tax id
+(accepted with a valid check digit) and a clipped first letter of a document number
+(`V2_VERIFY_CROPS=0` turns the crop reads off). 0.07 crop reads per document on the benchmark.
+PaddleOCR returns its cached GPU memory after each page, so the RAG model loads fully on the GPU.
 
 Set 2: bank statements and text-layer PDFs (16 documents, 104 fields, 197 transactions).
 
@@ -170,6 +178,8 @@ the text-layer and English statement documents are generated (Sarabun font, rand
 consistent balance chain). Thai text layers produced by common PDF tools put tone marks in spacing
 or private-use code points; such pages are detected and OCR'd instead of trusted.
 
-Remaining errors in E (29 fields): fuel receipts whose document number starts with "ต" (OCR and VLM
-both misread the Thai letter), empty buyer tax ids on receipts that print none, two codes with a
-clipped first letter (JV…), and amounts on skewed copies.
+Remaining errors (23 fields): four fuel receipts whose document number starts with "ต" (the letter is
+printed so faintly that OCR reads ค/แ/K and the VLM reads 4 or 0 even on a 4x crop; no rule can tell),
+three thermal receipts whose buyer tax id is unreadable, one invoice whose printed totals the VLM
+misreads and OCR does not see cleanly, free-of-charge rows on two skewed/blurred copies, and two codes
+the VLM and OCR read the same wrong way (T12607, TV690230 on a downscaled copy).
