@@ -2,7 +2,7 @@ services:
   # Keep the service name and internal port used by the existing Coolify domain.
   ocr-api:
     platform: linux/amd64
-    image: ocr-engine-service:7be8acc
+    image: ocr-engine-service:f101acd
     pull_policy: never
     restart: unless-stopped
     expose: ['8000']
@@ -25,11 +25,11 @@ services:
       V2_TAXID_REREAD: ${V2_TAXID_REREAD:-1}
       # vlm = Qwen3-VL reads the page image. hybrid = PaddleOCR first, VLM only for flagged regions.
       # auto = hybrid for statement schemas (a table with a balance column), vlm for everything else.
-      V2_PIPELINE: ${V2_PIPELINE:-vlm}
+      V2_PIPELINE: ${V2_PIPELINE:-auto}
       # 1 = PaddleOCR reads every page next to the VLM and fixes VLM values only where the OCR proves them.
-      V2_OCR_VERIFY: ${V2_OCR_VERIFY:-0}
-      # Concurrent calls to the Ollama model (vision and text). Keep <= OLLAMA_NUM_PARALLEL on the Ollama server.
-      V2_VLM_CONCURRENCY: ${V2_VLM_CONCURRENCY:-1}
+      V2_OCR_VERIFY: ${V2_OCR_VERIFY:-1}
+      # Concurrent calls to the Ollama model (vision and text). Keep <= OLLAMA_NUM_PARALLEL on the Ollama server (3).
+      V2_VLM_CONCURRENCY: ${V2_VLM_CONCURRENCY:-3}
       # 0 = no VLM image reads in the hybrid pipeline (crop re-reads and full-page fallback off).
       V2_VLM_ENABLED: ${V2_VLM_ENABLED:-1}
       V2_VLM_MAX_CALLS: ${V2_VLM_MAX_CALLS:-6}
