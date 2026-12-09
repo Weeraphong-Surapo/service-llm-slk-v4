@@ -128,3 +128,16 @@ def test_reread_fixes_buyer_id_copied_into_seller_and_skips_good_pages(monkeypat
     reread_tax_ids(rec,_img(),chat);assert rec['seller']['tax_id']=='0745562010422' and 'ห้ามตอบเลข 0105549135760' in calls[0]
     calls.clear();rec={'seller':{'tax_id':'0745562010422'},'buyer':{'tax_id':'0105549135760'}}
     assert reread_tax_ids(rec,_img(),chat)==[] and calls==[]       # both valid and distinct: no extra model call
+
+
+def test_statement_amount_moved_to_the_column_the_balance_proves():
+    from app.v2_postcheck import check
+    rec = {'opening_balance': 1000.0, 'transactions': [
+        {'date': '1', 'withdrawal': 200.0, 'deposit': None, 'balance': 1200.0},   # balance went up: a deposit
+        {'date': '2', 'withdrawal': 50.0, 'deposit': None, 'balance': 1150.0},    # correct, untouched
+        {'date': '3', 'withdrawal': None, 'deposit': 30.0, 'balance': 1000.0}]}   # neither direction fits: untouched
+    notes = check(rec)
+    t = rec['transactions']
+    assert (t[0]['withdrawal'], t[0]['deposit']) == (None, 200.0)
+    assert (t[1]['withdrawal'], t[1]['deposit']) == (50.0, None) and t[2]['deposit'] == 30.0
+    assert [n['reason'] for n in notes] == ['transaction_direction_from_balance']

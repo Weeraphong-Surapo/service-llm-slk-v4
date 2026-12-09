@@ -6,6 +6,19 @@ ARG TESSDATA_REV=87416418657359cb625c412a48b6e1d6d41c29bd
 RUN mkdir -p /opt/v2-tessdata && cd /opt/v2-tessdata && \
     for f in eng.traineddata tha.traineddata LICENSE; do curl -fsSL --retry 2 "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_REV}/${f}" -o "$f" || exit 1; done && \
     printf '%s\n' '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  eng.traineddata' '294227cc2d1292b0acb28d61d4115c88252b96d466ca90b417cf4cf0c67bf07c  tha.traineddata' | sha256sum -c -
+# PaddleOCR PP-OCRv5 models for the OCR-first pipeline (V2_PIPELINE=hybrid), pinned by checksum so
+# the service never downloads models at runtime. The base image already has paddlepaddle-gpu 3.3.1
+# (CUDA 12.9) and paddleocr 3.7.0.
+ARG PADDLE_MODELS=https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0
+RUN install -d -o ocr -g ocr /home/ocr/.paddlex/official_models && cd /home/ocr/.paddlex/official_models && \
+    curl -fsSL --retry 2 "$PADDLE_MODELS/PP-OCRv5_mobile_det_infer.tar" -o det.tar && \
+    curl -fsSL --retry 2 "$PADDLE_MODELS/th_PP-OCRv5_mobile_rec_infer.tar" -o rec.tar && \
+    printf '%s\n' '50446e5d01ac2a73d5319c89513281f6578414c888c602f9af13f93feefffc58  det.tar' \
+                   '405b17ca101e60077d0e3e76c63459cf0ea2778f7c78cf977dab391608cf0b53  rec.tar' | sha256sum -c - && \
+    tar xf det.tar && tar xf rec.tar && rm det.tar rec.tar && \
+    mv PP-OCRv5_mobile_det_infer PP-OCRv5_mobile_det && mv th_PP-OCRv5_mobile_rec_infer th_PP-OCRv5_mobile_rec && \
+    chown -R ocr:ocr /home/ocr/.paddlex
+ENV PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
 USER ocr
 COPY --chown=ocr:ocr app/invoice_v2.py app/v2_*.py /service/app/
 CMD ["uvicorn", "app.invoice_v2:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

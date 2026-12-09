@@ -38,6 +38,8 @@ class Queue:
             cols={r['name'] for r in c.execute('PRAGMA table_info(jobs)')}
             if 'params' not in cols:c.execute('ALTER TABLE jobs ADD COLUMN params TEXT')
             if 'started' not in cols:c.execute('ALTER TABLE jobs ADD COLUMN started REAL')
+            if 'stage' not in cols:c.execute('ALTER TABLE jobs ADD COLUMN stage TEXT')
+            if 'review' not in cols:c.execute('ALTER TABLE jobs ADD COLUMN review INTEGER')
             c.execute('CREATE INDEX IF NOT EXISTS jobs_client_started ON jobs(digest,started)')
         self.thread = threading.Thread(target=self.worker,daemon=True,name='invoice-gpu-queue')
         self.thread.start()
@@ -81,9 +83,12 @@ class Queue:
 
     def status(self,job,client):
         with self.db() as c:
-            r=c.execute('SELECT state,result,error FROM jobs WHERE id=? AND digest=? AND (ended IS NULL OR ended>?)',(job,client,time.time()-TTL)).fetchone()
+            r=c.execute('SELECT state,result,error,stage,review FROM jobs WHERE id=? AND digest=? AND (ended IS NULL OR ended>?)',(job,client,time.time()-TTL)).fetchone()
         if r is None:raise HTTPException(404,'job_not_found')
         out={'job_id':job,'status':r['state']}
+        # Additive fields: the pipeline stage of a running job, and whether a finished OCR-first job needs review.
+        if r['state'] in ('running','cancelling') and r['stage']:out['stage']=r['stage']
+        if r['state']=='completed' and r['review'] is not None:out['review_required']=bool(r['review'])
         for k in ('result','error'):
             if r[k] is not None:out[k]=json.loads(r[k])
         return out
@@ -151,8 +156,13 @@ class Queue:
         try:self.run_job(job,raw,params_json)
         finally:self.gate.release();self.wake.set()
 
+    def _stage(self,job,stage):
+        with self.db() as c:c.execute("UPDATE jobs SET stage=? WHERE id=? AND state IN ('running','cancelling')",(stage,job))
+
     def run_job(self,job,raw,params_json):
         r={'raw':raw,'params':params_json}
+        from . import v2_metrics
+        m=v2_metrics.begin(lambda stage:self._stage(job,stage))
         try:
             params=json.loads(r['params']) if r['params'] else None
             result=json.dumps(jsonable_encoder(self.process(r['raw'],params)));error=None;state='completed'
@@ -162,5 +172,8 @@ class Queue:
             LOG.exception('Queue job processing failed');result=None;error=json.dumps('internal_error');state='failed'
         with self.db() as c:
             if c.execute("SELECT state FROM jobs WHERE id=?",(job,)).fetchone()['state']=='cancelling':state,result,error='cancelled',None,None
-            c.execute('UPDATE jobs SET state=?,ended=?,result=?,error=?,raw=NULL,owner=NULL,prompt=NULL,params=NULL WHERE id=?',(state,time.time(),result,error,job))
+            review=int(m.review_fields>0) if m.pipeline=='hybrid' and state=='completed' else None
+            c.execute('UPDATE jobs SET state=?,ended=?,result=?,error=?,raw=NULL,owner=NULL,prompt=NULL,params=NULL,stage=NULL,review=? WHERE id=?',(state,time.time(),result,error,review,job))
+        v2_metrics.end()
         self._hist('finished',job,state,result,error)
+        if m.pipeline:self._hist('metrics',job,m.as_dict())

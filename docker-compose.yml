@@ -23,6 +23,24 @@ services:
       V2_POSTCHECK: ${V2_POSTCHECK:-1}
       # Re-read a missing/invalid/duplicated seller tax id from a header crop (check-digit validated). 0 = off.
       V2_TAXID_REREAD: ${V2_TAXID_REREAD:-1}
+      # vlm = Qwen3-VL reads the page image. hybrid = PaddleOCR first, VLM only for flagged regions.
+      # auto = hybrid for statement schemas (a table with a balance column), vlm for everything else.
+      V2_PIPELINE: ${V2_PIPELINE:-vlm}
+      # 1 = PaddleOCR reads every page next to the VLM and fixes VLM values only where the OCR proves them.
+      V2_OCR_VERIFY: ${V2_OCR_VERIFY:-0}
+      # Concurrent calls to the Ollama model (vision and text). Keep <= OLLAMA_NUM_PARALLEL on the Ollama server.
+      V2_VLM_CONCURRENCY: ${V2_VLM_CONCURRENCY:-1}
+      # 0 = no VLM image reads in the hybrid pipeline (crop re-reads and full-page fallback off).
+      V2_VLM_ENABLED: ${V2_VLM_ENABLED:-1}
+      V2_VLM_MAX_CALLS: ${V2_VLM_MAX_CALLS:-6}
+      # paddleocr (GPU) or tesseract (CPU). gpu:0 or cpu for PaddleOCR.
+      V2_OCR_ENGINE: ${V2_OCR_ENGINE:-paddleocr}
+      V2_OCR_DEVICE: ${V2_OCR_DEVICE:-gpu:0}
+      V2_OCR_CONCURRENCY: ${V2_OCR_CONCURRENCY:-1}
+      V2_OCR_BATCH_SIZE: ${V2_OCR_BATCH_SIZE:-8}
+      V2_OCR_DPI: ${V2_OCR_DPI:-300}
+      V2_OCR_CONFIDENCE_THRESHOLD: ${V2_OCR_CONFIDENCE_THRESHOLD:-0.85}
+      V2_OCR_PAGE_MIN_CONFIDENCE: ${V2_OCR_PAGE_MIN_CONFIDENCE:-0.80}
     volumes:
       - invoice-queue:/var/lib/invoice-queue
     networks:
@@ -37,7 +55,13 @@ services:
     deploy:
       resources:
         limits:
-          memory: 4g
+          # PaddleOCR on GPU adds ~1.5 GB of host memory (CUDA runtime and models).
+          memory: 6g
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
 
 networks:
   typhoon-llm:

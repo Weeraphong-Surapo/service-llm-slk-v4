@@ -124,6 +124,12 @@ def check(record):
                 row['quantity'], row['unit_price'] = u, q
                 notes.append({'field': 'quantity/unit_price', 'from': [q, u], 'to': [u, q], 'reason': 'fuel_litres_and_price_swapped'})
 
+    # 4a. Statements: an amount in the withdrawal column when the balance went up (or the reverse) is in the
+    #     wrong column. Moved only when the balance chain holds after the move and not before.
+    for key, rows in list(record.items()):
+        if isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows):
+            notes.extend(_statement_direction(record, key, rows))
+
     # 4. Totals: derive the grand total from printed amounts when VAT shows which kind of document it is.
     gd, gk = _holder(record, 'grand_total')
     vd, vk = _holder(record, 'vat_amount')
@@ -146,4 +152,30 @@ def check(record):
             want = round(total - disc + vat, 2)
             if not _close(grand, want, 0.01):
                 set_(gd, gk, want, 'vat_exclusive_grand_total')
+    return notes
+
+
+BALANCE_KEY = re.compile(r'balance|คงเหลือ', re.I)
+DEBIT_KEY = re.compile(r'withdraw|debit|ถอน|ลูกหนี้|paid_?out', re.I)
+CREDIT_KEY = re.compile(r'deposit|credit|ฝาก|เจ้าหนี้|paid_?in', re.I)
+OPENING_KEY = re.compile(r'opening|brought|ยอดยกมา|beginning', re.I)
+
+
+def _statement_direction(record, key, rows):
+    bal = next((k for k in rows[0] if BALANCE_KEY.search(k)), None)
+    deb = next((k for k in rows[0] if DEBIT_KEY.search(k)), None)
+    cre = next((k for k in rows[0] if CREDIT_KEY.search(k)), None)
+    if not (bal and deb and cre) or deb == cre:
+        return []
+    opening = next((v for k, v in record.items() if OPENING_KEY.search(k) and _num(v)), None)
+    notes, prev = [], opening
+    for i, r in enumerate(rows):
+        b, d, c = r.get(bal), r.get(deb), r.get(cre)
+        if _num(prev) and _num(b):
+            d0 = d if _num(d) else 0
+            c0 = c if _num(c) else 0
+            if (_num(d) and d) != (_num(c) and c) and not _close(prev - d0 + c0, b, 0.011) and _close(prev - c0 + d0, b, 0.011):
+                r[deb], r[cre] = c, d
+                notes.append({'field': f'{key}[{i}].{deb}/{cre}', 'from': [d, c], 'to': [c, d], 'reason': 'transaction_direction_from_balance'})
+        prev = b if _num(b) else None
     return notes

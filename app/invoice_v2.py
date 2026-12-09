@@ -249,19 +249,32 @@ def read_stream(resp,limit=180):
     return {**last,'message':{'content':content}}
 
 
-def chat(model, img, messages, schema=None, *, extended=False):
+def chat(model, img, messages, schema=None, *, extended=False, num_predict=None):
     # Structured calls can fall into a loop that repeats a phrase until the token
     # limit. Retry once with a repeat penalty; normal calls never get the penalty.
-    try:return _chat(model,img,messages,schema,extended=extended)
+    # num_predict caps short answers (crop re-reads) far below the 8192 default.
+    try:return _chat(model,img,messages,schema,extended=extended,num_predict=num_predict)
     except (OutputLimit,Looping) as exc:
         if not schema:raise
         logging.getLogger(__name__).warning('v2 structurer %s model=%s; retry with repeat penalty','loop' if isinstance(exc,Looping) else 'length',model)
-    try:return _chat(model,img,messages,schema,extended=extended,penalty=True)
+    try:return _chat(model,img,messages,schema,extended=extended,penalty=True,num_predict=num_predict)
     except Looping as exc:raise OutputLimit() from exc
 
 
-def _chat(model, img, messages, schema=None, *, extended=False, penalty=False):
-    messages[-1]['images']=[img];body=dict(model=model,messages=messages,stream=False,keep_alive=keep_alive(),options=dict(temperature=0,num_ctx=8192,num_predict=3072))
+# Bounds concurrent calls to the Ollama model (vision and text-only). Must not exceed OLLAMA_NUM_PARALLEL.
+vlm_gate=threading.BoundedSemaphore(max(1,int(os.getenv('V2_VLM_CONCURRENCY','1'))))
+
+
+def _chat(model, img, messages, schema=None, *, extended=False, penalty=False, num_predict=None):
+    with vlm_gate:
+        return _chat_call(model,img,messages,schema,extended=extended,penalty=penalty,num_predict=num_predict)
+
+
+def _chat_call(model, img, messages, schema=None, *, extended=False, penalty=False, num_predict=None):
+    # img=None is a text-only call (the hybrid schema mapper reads OCR text, not the image).
+    if img is not None:messages[-1]['images']=[img]
+    else:messages[-1].pop('images',None)
+    body=dict(model=model,messages=messages,stream=False,keep_alive=keep_alive(),options=dict(temperature=0,num_ctx=8192,num_predict=3072))
     if extended:
         body['options'].update(num_ctx=16384,num_predict=6144)
     if schema:
@@ -269,6 +282,7 @@ def _chat(model, img, messages, schema=None, *, extended=False, penalty=False):
         # Vision tokens + Thai instructions and reasoning must leave space for JSON.
         body['options'].update(num_ctx=16384,num_predict=8192)
         if penalty:body['options'].update(repeat_penalty=1.1,repeat_last_n=128)
+    if num_predict:body['options']['num_predict']=num_predict
     url=os.getenv('V2_OLLAMA_URL','http://ollama:11434').rstrip('/')+'/api/chat'
     try:
         req=Request(url,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
@@ -283,6 +297,7 @@ def _chat(model, img, messages, schema=None, *, extended=False, penalty=False):
                 logging.getLogger(__name__).warning('v2 Ollama HTTP %d model=%s attempt=%d',code,model,attempt)
                 if repeat:
                     if attempt==2:raise HTTPException(502,'v2_model_repetition') from exc
+                    if img is None:raise HTTPException(502,'v2_model_repetition') from exc
                     with Image.open(io.BytesIO(base64.b64decode(img))) as source:
                         source.thumbnail((1800,1800)); buf=io.BytesIO();source.save(buf,format='PNG')
                     messages[-1]['images']=[base64.b64encode(buf.getvalue()).decode('ascii')]
@@ -381,6 +396,9 @@ async def lifespan(api):
                             os.getenv('V2_VERSION'),os.getenv('V2_STRUCTURER','qwen3-vl:8b-instruct'))
         except Exception:logging.getLogger(__name__).exception('History store unavailable; OCR continues without it')
     queue=Queue(path,gate,run_extract,'/api/v2/extract/',history) if path else None
+    if os.getenv('V2_PIPELINE','vlm') in ('hybrid','auto') or os.getenv('V2_OCR_VERIFY','0')=='1':
+        from app.v2_ocr import warm
+        threading.Thread(target=warm,daemon=True,name='ocr-warmup').start()
     api.state.queue=queue;api.state.history=history
     try:yield
     finally:
@@ -495,9 +513,60 @@ def run_extract(raw,params):
     try:shape=requested_shape(prompt)
     except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
     if shape:
-        try:return extract_shaped(raw,*shape,images,transcribe,chat,include_evidence=params.get('include_evidence',False),fast=speed in ('fast','adaptive'),adaptive=speed=='adaptive',reader=speed!='fast')
+        evidence=params.get('include_evidence',False)
+        try:
+            mode=os.getenv('V2_PIPELINE','vlm')
+            if mode=='auto':
+                from app.v2_validate import statement_schema
+                # Benchmarked: OCR-first wins on dense statement tables, the full-page VLM on invoice layouts.
+                mode='hybrid' if statement_schema(shape[1]) else 'vlm'
+            if mode=='hybrid':
+                from app.v2_hybrid import extract_hybrid
+                task,schema=shape
+                # Pages the OCR cannot carry go through the full-page VLM path unchanged.
+                page_vlm=lambda png:extract_shaped(b'',task,schema,lambda _:iter([png]),transcribe,chat,include_evidence=True,fast=True,reader=False)
+                return extract_hybrid(raw,task,schema,chat,page_vlm,include_evidence=evidence)
+            from app import v2_metrics
+            v2_metrics.current().pipeline='vlm'
+            if os.getenv('V2_OCR_VERIFY','0')!='1':
+                return extract_shaped(raw,*shape,images,transcribe,chat,include_evidence=evidence,fast=speed in ('fast','adaptive'),adaptive=speed=='adaptive',reader=speed!='fast')
+            return verified_extract(raw,shape,evidence,speed)
         except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
     return process_raw(raw,None,prompt,generic=True)
+
+
+def verified_extract(raw,shape,evidence,speed):
+    """VLM page reading plus an independent OCR cross-check (V2_OCR_VERIFY=1). OCR runs in a thread while the
+    VLM reads, so it adds little time. VLM values change only where the OCR text proves them (app.v2_verify)."""
+    from app.v2_shaped_extract import extract_shaped
+    from app import v2_metrics
+    from app.v2_ocr import read_pages, provider
+    from app.v2_verify import verify
+    m=v2_metrics.current();m.pipeline='vlm+ocr';m.ocr_engine=provider().name
+    pages=[];failed=[]
+    def run_ocr():
+        t=time.monotonic()
+        try:pages.extend(read_pages(raw))
+        except Exception as exc:  # verification is optional: the VLM result stands without it
+            failed.append(type(exc).__name__);logging.getLogger(__name__).warning('v2 OCR verify unavailable: %s',exc)
+        finally:m.add('ocr',time.monotonic()-t)
+    worker=threading.Thread(target=run_ocr,daemon=True,name='ocr-verify');worker.start()
+    env=extract_shaped(raw,*shape,images,transcribe,chat,include_evidence=True,fast=speed in ('fast','adaptive'),adaptive=speed=='adaptive',reader=speed!='fast')
+    worker.join()
+    result=env['result'];recs=result if isinstance(result,list) else [result]
+    corrections=list(env.get('corrections') or [])
+    for n,(rec,page) in enumerate(zip(recs,pages),1):
+        changes=verify(rec,page)
+        m.pages+=1;m.ocr_blocks+=len(page.blocks)
+        if changes:
+            m.corrections+=len(changes)
+            existing=next((c for c in corrections if c['page']==n),None)
+            if existing:existing['changes'].extend(changes)
+            else:corrections.append({'page':n,'changes':changes})
+    if not evidence:return result
+    env['corrections']=sorted(corrections,key=lambda c:c['page'])
+    env['ocr_verify']={'pages':len(pages),'unavailable':failed or None}
+    return env
 
 
 api_key_header=APIKeyHeader(name='X-API-Key',auto_error=False,description='Client API key; jobs are visible only to the key that submitted them')

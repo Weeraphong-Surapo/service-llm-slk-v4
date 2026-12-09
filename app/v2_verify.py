@@ -1,0 +1,276 @@
+"""OCR cross-check of a VLM page result (V2_OCR_VERIFY=1 on the vlm pipeline).
+
+The VLM reads the page image and writes the JSON; PaddleOCR reads the same page independently
+(~0.3 s on GPU). A VLM value is replaced only when the OCR text proves another value:
+
+* tax ids: a 13-digit id that passes its check digit, printed on the page, on the matching side
+  (buyer label above/left of it, or not), and not the other party's id;
+* document numbers: an OCR token that differs from the VLM value only by look-alike characters
+  in a valid position, or the token printed beside a document-number label when the VLM value sits
+  beside a P/O, address or account label;
+* amounts: an OCR number that differs by one misread digit, dropped decimals or a factor of 1000,
+  accepted only when it makes a failing equation hold (total + VAT = grand total, qty x price =
+  amount, item amounts add up to the total); item amounts with no trace on the page are removed
+  when the remaining rows already add up to the printed total.
+
+Everything else stays as the VLM read it. Each change is recorded with source 'ocr+rule'.
+"""
+import re
+from decimal import Decimal
+
+from . import v2_validate as V
+from .v2_exceptions import note
+from .v2_layout import group_rows
+
+ID_RUN = re.compile(r'\d[\d\s-]{11,22}\d')
+
+
+def ocr_tax_ids(page, rows):
+    """[(13 digits, block, side)] for every check-digit-valid tax id printed on the page."""
+    out, seen = [], set()
+    for b in page.blocks:
+        for m in ID_RUN.finditer(b.text):
+            d = re.sub(r'\D', '', m.group())
+            if len(d) == 13 and V.valid_tax_id(d) and d not in seen:
+                seen.add(d)
+                ctx = b.text[:m.start()] + ' ' + V.label_context(rows, b.id, before=4)
+                out.append((d, b, 'buyer' if V.BUYER_LABEL.search(ctx) else 'other'))
+    return out
+
+
+def _party_paths(rec):
+    found = {}
+    for p, v in V.header_paths(rec):
+        if not V.TAXID_KEY.search(str(p[-1])):
+            continue
+        where = ' '.join(str(x) for x in p)
+        side = 'seller' if V.SELLER_KEY.search(where) else 'buyer' if V.BUYER_KEY.search(where) else None
+        if side and side not in found:
+            found[side] = p
+    return found
+
+
+def fix_tax_ids(rec, page, rows, changes):
+    ids = ocr_tax_ids(page, rows)
+    if not ids:
+        return
+    paths = _party_paths(rec)
+    if not paths:
+        return
+    side_of = {d: s for d, _, s in ids}
+    cur = {k: V.tax_id_digits(V.get(rec, p)) for k, p in paths.items()}
+    # Swapped: the seller's value is printed under the buyer label and the buyer's is not.
+    if len(paths) == 2 and cur.get('seller') and cur.get('buyer') and cur['seller'] != cur['buyer'] \
+            and side_of.get(cur['seller']) == 'buyer' and side_of.get(cur['buyer']) == 'other':
+        s, b = V.get(rec, paths['seller']), V.get(rec, paths['buyer'])
+        V.put(rec, paths['seller'], b); V.put(rec, paths['buyer'], s)
+        changes.append(note(V.path_str(paths['seller']), s, b, 'tax_ids_swapped_by_ocr_labels', 'ocr+rule'))
+        changes.append(note(V.path_str(paths['buyer']), b, s, 'tax_ids_swapped_by_ocr_labels', 'ocr+rule'))
+        return
+    want = {'seller': 'other', 'buyer': 'buyer'}
+    for side, p in paths.items():
+        other = next((cur[k] for k in cur if k != side), None)
+        mine = cur.get(side)
+        if mine and mine in side_of and mine != other:
+            continue  # printed on the page and not the other party's: keep
+        if mine and mine == other and side_of.get(mine) == want[side]:
+            continue  # the shared id really is this side's; the other side is fixed in its own turn
+        pool = [d for d, _, s in ids if d != other and s == want[side]]
+        if len(pool) == 1 and pool[0] != mine:
+            old = V.get(rec, p)
+            V.put(rec, p, pool[0]); cur[side] = pool[0]
+            changes.append(note(V.path_str(p), old, pool[0], 'tax_id_from_ocr_checksum_side', 'ocr+rule'))
+
+
+def _tokens(page):
+    for b in page.blocks:
+        for m in re.finditer(r'[^\s:：|]+', b.text):
+            yield m.group(), b
+
+
+def fix_document_number(rec, page, rows, changes):
+    for p, v in V.header_paths(rec):
+        if not V.DOCNO_KEY.search(str(p[-1])):
+            continue
+        cur = v if isinstance(v, str) else None
+        toks = list(_tokens(page))
+        if cur and not PO_VALUE.match(cur):
+            if any(V.compact_id(t) == V.compact_id(cur) for t, _ in toks):
+                ev = V.locate(cur, page, rows)
+                if not ev['blocks'] or not V.suspicious_document_number({p[0]: cur} if len(p) == 1 else rec, {p: ev}, rows):
+                    continue
+            else:
+                hits = {_merge_i(cur, t) for t, _ in toks if _merge_i(cur, t)}
+                if len(hits) == 1:
+                    new = hits.pop()
+                    V.put(rec, p, new)
+                    changes.append(note(V.path_str(p), cur, new, 'document_number_ocr_lookalike', 'ocr+rule'))
+                    continue
+                if any(V.digits_close(t, cur, 1) and len(re.sub(r'\D', '', t)) >= 4 for t, _ in toks):
+                    continue  # OCR shows the same number with a different reading: no rule decides, keep the VLM value
+        # Missing, not on the page, or a P/O number: take the code printed right after or under a document-number label.
+        lab = []
+        from .v2_layout import _header_hits
+        for ri, r in enumerate(rows):
+            if sum(1 for x in r.blocks if _header_hits(x.text)) >= 3:
+                continue  # a table header row: its "No." is the item number column
+            for i, b in enumerate(r.blocks):
+                if re.fullmatch(r'\s*(เลขที่|เลขที|No\.?|Invoice\s*No\.?|เลขที่ใบกำกับ(?:ภาษี)?)\s*[:：#]?\s*', b.text, re.I):
+                    below = [x for rr in rows[ri + 1:ri + 3] for x in rr.blocks
+                             if min(x.bbox[2], b.bbox[2] + 3 * (b.bbox[2] - b.bbox[0])) - max(x.bbox[0], b.bbox[0] - (b.bbox[2] - b.bbox[0])) > 0]
+                    cx = (b.bbox[0] + b.bbox[2]) / 2
+                    # The value under this label, not a neighbour's; skip other labels on the way down.
+                    below = [x for x in below if V.is_id_like(x.text.strip()) and re.search(r'\d{3}', x.text)]
+                    below.sort(key=lambda x: (x.bbox[1], abs((x.bbox[0] + x.bbox[2]) / 2 - cx)))
+                    if below:
+                        first_row = [x for x in below if abs(x.bbox[1] - below[0].bbox[1]) < (below[0].bbox[3] - below[0].bbox[1])]
+                        lab.append(min(first_row, key=lambda x: abs((x.bbox[0] + x.bbox[2]) / 2 - cx)).text.strip())
+                m = re.search(r'(เลขที่|No\.?|Invoice\s*No\.?|เลขที่ใบกำกับ(?:ภาษี)?)\s*[:：#]?\s*$', b.text, re.I)
+                head = re.match(r'^(?:เลขที่|เลขที|No\.?)\s*(?:\(No\.?\))?\s*[:：#]?\s*([A-Z0-9][A-Z0-9/.\-]{3,})$', b.text.strip(), re.I)
+                if head and not V.NOT_DOC_LABEL.search(b.text[:head.start(1)]):
+                    lab.append(head.group(1))
+                elif m and not V.NOT_DOC_LABEL.search(b.text) and i + 1 < len(r.blocks) and V.is_id_like(r.blocks[i + 1].text.strip()):
+                    lab.append(r.blocks[i + 1].text.strip())
+        lab = [t for t in dict.fromkeys(lab) if re.search(r'\d{3}', t) and not V.tax_id_digits(t)]
+        if len(lab) == 1 and V.compact_id(lab[0]) != V.compact_id(cur or ''):
+            V.put(rec, p, lab[0])
+            changes.append(note(V.path_str(p), cur, lab[0], 'document_number_from_ocr_label', 'ocr+rule'))
+
+
+PO_VALUE = re.compile(r'^\s*P\.?\s?O\b|^\s*PO[-#]', re.I)
+
+
+def _merge_i(vlm, ocr):
+    """Combine two readings of a code that differ only in its letter prefix, where one reads an I-like
+    glyph as T or J and the other as the digit 1. A '1' cannot start a letter prefix in either reading's
+    letter position, so the glyph is I. Returns the merged code or None."""
+    if len(vlm) != len(ocr) or vlm == ocr:
+        return None
+    diff = [i for i, (x, y) in enumerate(zip(vlm, ocr)) if x != y]
+    shared = next((i for i in range(len(ocr) - 2) if vlm[i:i + 3] == ocr[i:i + 3] and ocr[i:i + 3].isdigit()), len(ocr))
+    out = list(vlm)
+    for i in diff:
+        if i >= shared or not all(c.isalpha() for c in vlm[:i]):
+            return None
+        pair = {vlm[i], ocr[i]}
+        if '1' in pair and pair & set('TJIl'):
+            out[i] = 'I'
+        elif V.pattern_fix(vlm, ocr):
+            return ocr
+        else:
+            return None
+    merged = ''.join(out)
+    return None if merged == vlm else merged
+
+
+def _prefix_letter_swap(a, b):
+    """True when a and b differ only in one I/T/J/1/l character before the first digit run."""
+    if len(a) != len(b):
+        return False
+    diff = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    first_digits = re.search(r'\d{3}', b)
+    return len(diff) == 1 and (first_digits is None or diff[0] < first_digits.start()) and {a[diff[0]], b[diff[0]]} <= set('ITJ1l') and b[diff[0]] == 'I'
+
+
+def _ocr_numbers(page):
+    out = []
+    for b in page.blocks:
+        for n in V.numbers_in(b.text):
+            out.append((n, b))
+    return out
+
+
+def _candidates(v, nums):
+    """OCR numbers that are plausible re-readings of v."""
+    if not V._num(v):
+        return []
+    dv = Decimal(str(v)); out = []
+    for n, b in nums:
+        if n == dv:
+            continue
+        if n * 1000 == dv or n == dv * 1000 or (n == n.to_integral() and False):
+            out.append(n)
+        elif abs(n) >= 1 and dv == dv.to_integral() and n.to_integral(rounding='ROUND_DOWN') == dv and n != dv:
+            out.append(n)  # decimals dropped by the VLM (4667.25 read as 4667)
+        elif V.digits_close(n, dv, 1) and len(re.sub(r'\D', '', str(n))) == len(re.sub(r'\D', '', str(dv))) and abs(n - dv) / max(abs(dv), 1) < Decimal('0.5'):
+            out.append(n)
+    return list(dict.fromkeys(out))
+
+
+def fix_amounts(rec, page, rows, changes):
+    nums = _ocr_numbers(page)
+    on_page = {n for n, _ in nums}
+
+    def present(v):
+        return V._num(v) and Decimal(str(v)) in on_page
+
+    def as_type(old, n):
+        return int(n) if isinstance(old, int) and n == int(n) else float(n)
+    # Summary equation
+    eq = V.summary_equation(rec)
+    if eq and not eq[1]:
+        paths = eq[0]; vals = [V.get(rec, p) for p in paths]
+        done = False
+        for i, p in enumerate(paths):
+            if present(vals[i]):
+                continue
+            for c in _candidates(vals[i], nums):
+                trial = list(vals); trial[i] = float(c)
+                if V._close(trial[0] + trial[1], trial[2]) and all(present(t) or j == i for j, t in enumerate(trial)):
+                    V.put(rec, p, as_type(vals[i], c)); changes.append(note(V.path_str(p), vals[i], as_type(vals[i], c), 'amount_from_ocr_equation', 'ocr+rule'))
+                    done = True; break
+            if done:
+                break
+        if not done:  # two values misread the same way (e.g. both lost their decimals)
+            fixed = list(vals); hits = []
+            for i, p in enumerate(paths):
+                if not present(vals[i]):
+                    cs = _candidates(vals[i], nums)
+                    if len(cs) == 1:
+                        fixed[i] = float(cs[0]); hits.append(i)
+            if hits and V._close(fixed[0] + fixed[1], fixed[2]) and all(present(f) for f in fixed):
+                for i in hits:
+                    V.put(rec, paths[i], as_type(vals[i], Decimal(str(fixed[i]))))
+                    changes.append(note(V.path_str(paths[i]), vals[i], fixed[i], 'amount_from_ocr_equation', 'ocr+rule'))
+    # Item rows
+    total = None
+    for holder in (rec.get('summary'), rec):
+        if isinstance(holder, dict):
+            total = next((holder[k] for k in holder if k.lower() in V.TOTAL_KEYS and V._num(holder[k])), total)
+    for key, rows_ in ((k, v) for k, v in rec.items() if isinstance(v, list) and v and all(isinstance(x, dict) for x in v)):
+        akey = next((k for k in rows_[0] if re.fullmatch(r'amount|line_?total|จำนวนเงิน', k, re.I)), None)
+        if not akey:
+            continue
+        for i, row in enumerate(rows_):
+            r = V.item_equation(row)
+            a = row.get(akey)
+            if V._num(a) and not present(a):
+                for c in _candidates(a, nums):
+                    ok = r is not None and abs(row[r[0]] * row[r[1]] - float(c)) <= max(0.011, float(c) * 0.0015)
+                    if ok:
+                        row[akey] = as_type(a, c)
+                        changes.append(note(f'{key}[{i}].{akey}', a, row[akey], 'amount_from_ocr_qty_price', 'ocr+rule')); break
+        if V._num(total):
+            amounts = [x.get(akey) for x in rows_]
+            if not V._close(sum(a for a in amounts if V._num(a)), total):
+                ghost = [i for i, a in enumerate(amounts) if V._num(a) and a and not present(a) and not _candidates(a, nums)]
+                rest = sum(a for j, a in enumerate(amounts) if V._num(a) and j not in ghost)
+                if ghost and V._close(rest, total):
+                    for i in ghost:
+                        changes.append(note(f'{key}[{i}].{akey}', rows_[i][akey], None, 'item_amount_not_on_page', 'ocr+rule'))
+                        rows_[i][akey] = None
+
+
+def verify(rec, page, enabled_rules=('tax', 'doc', 'amount')):
+    """Apply OCR-proved fixes to one page result in place; return the change notes."""
+    if not isinstance(rec, dict) or page is None or not page.blocks:
+        return []
+    rows = group_rows(page.blocks)
+    changes = []
+    if 'tax' in enabled_rules:
+        fix_tax_ids(rec, page, rows, changes)
+    if 'doc' in enabled_rules:
+        fix_document_number(rec, page, rows, changes)
+    if 'amount' in enabled_rules:
+        fix_amounts(rec, page, rows, changes)
+    return changes

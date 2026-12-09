@@ -21,6 +21,11 @@ COLUMNS = '''job_id TEXT PRIMARY KEY, client TEXT, submitted_at REAL NOT NULL, s
   speed TEXT, include_evidence INTEGER, prompt_mode TEXT, prompt_chars INTEGER, prompt TEXT,
   pages_returned INTEGER, failed_pages INTEGER, warnings_count INTEGER, null_values INTEGER,
   sum_checks INTEGER, sum_checks_ok INTEGER, version TEXT, model TEXT'''
+# Pipeline metrics (counts and seconds only). Added to existing databases on start.
+METRIC_COLUMNS = {'pipeline': 'TEXT', 'ocr_engine': 'TEXT', 'ocr_blocks': 'INTEGER', 'vlm_calls': 'INTEGER',
+                  'page_fallbacks': 'INTEGER', 'corrections': 'INTEGER', 'review_fields': 'INTEGER',
+                  'ocr_seconds': 'REAL', 'layout_seconds': 'REAL', 'mapping_seconds': 'REAL',
+                  'validation_seconds': 'REAL', 'vlm_seconds': 'REAL', 'total_seconds': 'REAL'}
 
 
 def describe(raw):
@@ -112,6 +117,10 @@ class History:
             c.execute(f'CREATE TABLE IF NOT EXISTS job_log({COLUMNS})')
             c.execute('CREATE INDEX IF NOT EXISTS job_log_submitted ON job_log(submitted_at)')
             c.execute('CREATE INDEX IF NOT EXISTS job_log_status ON job_log(status)')
+            have = {r[1] for r in c.execute('PRAGMA table_info(job_log)')}
+            for name, kind in METRIC_COLUMNS.items():
+                if name not in have:
+                    c.execute(f'ALTER TABLE job_log ADD COLUMN {name} {kind}')
 
     @contextmanager
     def db(self):
@@ -182,6 +191,11 @@ class History:
         cols = ['status=?', 'finished_at=?', 'error_code=?', 'error_detail=?'] + [f'{k}=?' for k in stats]
         self._safe(f"UPDATE job_log SET {','.join(cols)} WHERE job_id=?",
                    (state, time.time(), code, detail, *stats.values(), job))
+
+    def metrics(self, job, values):
+        values = {k: v for k, v in (values or {}).items() if k in METRIC_COLUMNS}
+        if values:
+            self._safe(f"UPDATE job_log SET {','.join(k + '=?' for k in values)} WHERE job_id=?", (*values.values(), job))
 
     # ---- queries -------------------------------------------------------
     @staticmethod
