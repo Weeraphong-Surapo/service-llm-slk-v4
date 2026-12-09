@@ -36,6 +36,10 @@ def _party_ids(rec):
     """13-digit ids per party-looking object, so a re-read never returns the other side's id."""
     out = {}
     for path, v in V.leaves(rec):
+        # A tax-id field, or a bare 13-digit value in the header; account numbers in table rows are not tax ids.
+        named = V.TAXID_KEY.search(str(path[-1]))
+        if not named and (any(isinstance(p, int) for p in path) or not re.fullmatch(r'\d{13}', v.strip() if isinstance(v, str) else '')):
+            continue
         if isinstance(v, str) and len(re.sub(r'\D', '', v)) == 13 and re.fullmatch(r'[\d\s-]+', v.strip()):
             out[path] = re.sub(r'\D', '', v)
     return out

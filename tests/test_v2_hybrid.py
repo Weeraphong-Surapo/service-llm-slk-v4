@@ -148,3 +148,9 @@ def test_ocr_verify_fixes_vlm_value_only_with_ocr_proof(monkeypatch):
     assert m.pipeline == 'vlm+ocr'
     plain = v.run_extract(png(), {'prompt': PROMPT, 'speed': 'fast', 'include_evidence': False})
     assert plain['document_number'] == 'IV690230' and 'corrections' not in plain
+
+
+def test_account_number_in_a_row_is_not_checked_as_tax_id():
+    from app.v2_hybrid import _party_ids
+    rec = {'seller': {'tax_id': '0105550090936'}, 'transactions': [{'description': '014-0663036995', 'amount': 1.0}], 'ref': '0105550090937'}
+    assert set(_party_ids(rec)) == {('seller', 'tax_id'), ('ref',)}
