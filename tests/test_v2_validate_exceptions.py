@@ -145,3 +145,55 @@ def test_merge_i_from_vlm_and_ocr_readings():
     assert _merge_i('T12607-01295', 'T12607-01295') is None      # both read 1: no evidence for a letter
     assert _merge_i('IV690230', 'IV690231') is None             # a different digit is a different number
     assert _merge_i('TV690230', 'TV690230') is None
+
+
+def _vpage(lines):
+    return page([blk(i, t, *bb, conf=c) for i, (t, bb, c) in enumerate(lines, 1)])
+
+
+def test_verify_second_id_goes_to_empty_party_and_crop_fixes_ids():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขประจำตัวผู้เสียภาษี: 0105555170342', (100, 100, 700, 130), 0.9),
+                 ('เลมที่ผู่เสื้นภาษ: 0105550090936', (100, 900, 700, 930), 0.9)])
+    rec = {'seller': {'tax_id': '0105555170342'}, 'buyer': {'tax_id': None}}
+    assert [c['reason'] for c in verify(rec, pg)] == ['tax_id_from_ocr_checksum_side'] and rec['buyer']['tax_id'] == '0105550090936'
+    pg = _vpage([('เลขประจำตัวผู้เสียภาษี 0105554032248', (100, 100, 700, 130), 0.9),
+                 ('เลขประจาดัวยูเดิยลาซี้ 0105550090934', (100, 900, 700, 930), 0.8)])
+    rec = {'seller': {'tax_id': '0105554032248'}, 'buyer': {'tax_id': None}}
+    asked = []
+    ch = verify(rec, pg, read=lambda b, what: asked.append(b.text) or ['0105550090936'])
+    assert rec['buyer']['tax_id'] == '0105550090936' and ch[-1]['source'] == 'vlm_candidate+rule' and len(asked) == 1
+    rec = {'seller': {'tax_id': '0105554032248'}, 'buyer': {'tax_id': None}}
+    verify(rec, pg, read=lambda b, what: ['0105550090935'])   # fails the check digit: not accepted
+    assert rec['buyer']['tax_id'] is None
+
+
+def test_verify_crop_restores_thai_prefix_and_clipped_letter():
+    from app.v2_verify import verify
+    pg = _vpage([('เลยที่ : ค26000013009705', (100, 300, 700, 330), 0.93)])
+    rec = {'document_number': '026000013009705'}
+    verify(rec, pg, ('doc',), read=lambda b, what: ['เลขที่ ต26000013009705'])
+    assert rec['document_number'] == 'ต26000013009705'
+    rec = {'document_number': None}
+    verify(rec, pg, ('doc',), read=lambda b, what: ['26000013009705'])   # no prefix letter read: unchanged
+    assert rec['document_number'] is None
+    pg = _vpage([('เลขที่ (No.) V69101032', (1800, 200, 2300, 230), 0.92)])
+    rec = {'document_number': 'V69101032'}
+    verify(rec, pg, ('doc',), read=lambda b, what: ['JV69101032'])
+    assert rec['document_number'] == 'JV69101032'
+
+
+def test_second_id_not_given_to_buyer_when_printed_above_the_seller():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขประจำตัวผู้เสียภาษี0745554000651', (100, 480, 700, 510), 0.95), ('0105549135760', (700, 830, 1000, 860), 0.99)])
+    rec = {'seller': {'tax_id': '0105549135760'}, 'buyer': {'tax_id': None}}   # VLM put the customer's id as seller
+    verify(rec, pg, ('tax',))
+    assert rec['buyer']['tax_id'] is None
+
+
+def test_thai_prefix_rule_never_touches_a_latin_prefixed_number():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขที่ 1V2026100002', (100, 300, 700, 330), 0.97)])
+    rec = {'document_number': 'IV2026100002'}
+    verify(rec, pg, ('doc',), read=lambda b, what: ['V2026100002'])
+    assert rec['document_number'] == 'IV2026100002'

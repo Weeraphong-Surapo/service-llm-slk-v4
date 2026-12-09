@@ -76,6 +76,14 @@ def fix_tax_ids(rec, page, rows, changes):
         if mine and mine == other and side_of.get(mine) == want[side]:
             continue  # the shared id really is this side's; the other side is fixed in its own turn
         pool = [d for d, _, s in ids if d != other and s == want[side]]
+        if not pool and not mine and other and len(ids) == 2 and other in side_of:
+            # Receipts often print the customer's id without a customer label: with exactly two ids on the page
+            # and one already the other party's, the remaining id is this party's, provided the issuer's id is
+            # printed above the customer's (the header comes first), as on every document type seen.
+            y = {d: b.bbox[1] for d, b, _ in ids}
+            rest = [d for d in y if d != other]
+            if rest and ((side == 'buyer' and y[rest[0]] > y[other]) or (side == 'seller' and y[rest[0]] < y[other])):
+                pool = rest
         if len(pool) == 1 and pool[0] != mine:
             old = V.get(rec, p)
             V.put(rec, p, pool[0]); cur[side] = pool[0]
@@ -261,16 +269,89 @@ def fix_amounts(rec, page, rows, changes):
                         rows_[i][akey] = None
 
 
-def verify(rec, page, enabled_rules=('tax', 'doc', 'amount')):
-    """Apply OCR-proved fixes to one page result in place; return the change notes."""
+TAX_LABEL = re.compile(r'ภาษ|ภาช|ภาซ|ประจ|tax\s*id|tax\s*no|ผู้เสีย|ผูเสีย|ผู่เส', re.I)
+DOC_LABEL_FUZZY = re.compile(r'^\s*(?:เล\S{0,4}ที|no\.?)', re.I)
+
+
+def crop_tax_ids(rec, page, rows, changes, read):
+    """An empty or invalid party tax id while OCR shows a 12-14 digit run beside a tax-id label that fails the
+    check digit: re-read that block; accept a candidate with a valid check digit, within 2 digits of the OCR
+    reading, and not the other party's id."""
+    paths = _party_paths(rec)
+    cur = {k: V.tax_id_digits(V.get(rec, p)) for k, p in paths.items()}
+    empty = [k for k in paths if not cur[k]]
+    if len(empty) != 1:
+        return
+    side = empty[0]; other = next((cur[k] for k in cur if k != side), None)
+    for b in page.blocks:
+        if not TAX_LABEL.search(b.text):
+            continue
+        for m in re.finditer(r'\(?\d[\d\s-]{9,20}\d', b.text):
+            d = re.sub(r'\D', '', m.group())
+            if not 12 <= len(d) <= 14 or V.valid_tax_id(d):
+                continue
+            for c in read(b, 'เลขประจำตัวผู้เสียภาษี 13 หลักในบรรทัดนี้'):
+                got = re.sub(r'\D', '', c)
+                if V.valid_tax_id(got) and got != other and V.digits_close(got, d, 2):
+                    old = V.get(rec, paths[side]); V.put(rec, paths[side], got)
+                    changes.append(note(V.path_str(paths[side]), old, got, 'tax_id_crop_reread_checksum', 'vlm_candidate+rule'))
+                    return
+
+
+def crop_document_number(rec, page, rows, changes, read):
+    """Re-read the document number from its OCR block when (a) OCR shows a Thai-letter prefix + digits the VLM
+    lost or replaced, or (b) the value is one letter + digits (a clipped first letter is common). Accept only a
+    candidate with the same digits and a letter prefix (a), or one restored leading letter (b)."""
+    for p, v in V.header_paths(rec):
+        if not V.DOCNO_KEY.search(str(p[-1])):
+            continue
+        cur = v if isinstance(v, str) else ''
+        for b in page.blocks:
+            # Thai-letter prefixes only, and only when the VLM value has no letter prefix of its own.
+            m = re.search(r'([ก-ฮ])\s?(\d{10,})\s*$', b.text)
+            if not (m and DOC_LABEL_FUZZY.search(b.text)) or re.match(r'\s*[A-Za-zก-ฮ]', cur):
+                continue
+            if cur and not (re.sub(r'\D', '', cur).endswith(m.group(2)) or not re.search(r'\d{6}', cur)):
+                continue
+            digits = m.group(2)
+            for c in read(b, 'เลขที่เอกสารในบรรทัดนี้ (ตัวอักษรไทยหรืออังกฤษนำหน้าและตัวเลขทุกหลัก)'):
+                t = re.search(r'([ก-ฮ])\s?(\d{10,})', c)
+                if t and t.group(2) == digits:
+                    new = t.group(1) + digits
+                    if new != cur:
+                        V.put(rec, p, new)
+                        changes.append(note(V.path_str(p), v, new, 'document_number_crop_prefix_with_ocr_digits', 'vlm_candidate+rule'))
+                    return
+            return
+        if re.fullmatch(r'[A-Z]\d{6,}', cur):
+            e = V.locate(cur, page, rows)
+            b = next((x for x in page.blocks if x.id in e['blocks']), None)
+            if b is None:
+                return
+            for c in read(b, 'เลขที่เอกสารในบรรทัดนี้ (ตัวอักษรนำหน้าทุกตัวและตัวเลข)'):
+                for t in re.findall(r'[A-Z]{1,4}\d{6,}', c.upper()):
+                    if V.pattern_fix(cur, t) == 'leading_character_restored':
+                        V.put(rec, p, t)
+                        changes.append(note(V.path_str(p), cur, t, 'leading_character_restored', 'vlm_candidate+rule'))
+                        return
+        return
+
+
+def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None):
+    """Apply OCR-proved fixes to one page result in place; return the change notes.
+    read(block, what) -> candidate strings from a VLM crop read (None: no crop reads)."""
     if not isinstance(rec, dict) or page is None or not page.blocks:
         return []
     rows = group_rows(page.blocks)
     changes = []
     if 'tax' in enabled_rules:
         fix_tax_ids(rec, page, rows, changes)
+        if read:
+            crop_tax_ids(rec, page, rows, changes, read)
     if 'doc' in enabled_rules:
         fix_document_number(rec, page, rows, changes)
+        if read:
+            crop_document_number(rec, page, rows, changes, read)
     if 'amount' in enabled_rules:
         fix_amounts(rec, page, rows, changes)
     return changes

@@ -138,6 +138,10 @@ class PaddleProvider:
         try:
             with ocr_gate:
                 res = ocr.predict(bgr)[0]
+                if self.device.startswith('gpu') and os.getenv('V2_OCR_RELEASE_GPU_CACHE', '1') != '0':
+                    # Hand cached blocks back to the driver so Ollama models loaded later find the VRAM free.
+                    import paddle
+                    paddle.device.cuda.empty_cache()
         except Exception as exc:  # e.g. GPU memory taken by other models: this page falls back to Tesseract
             LOG.warning('PaddleOCR predict failed: %s', type(exc).__name__)
             raise OCRUnavailable(f'predict_failed:{type(exc).__name__}') from exc

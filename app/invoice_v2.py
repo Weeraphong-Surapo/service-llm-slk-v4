@@ -555,8 +555,17 @@ def verified_extract(raw,shape,evidence,speed):
     worker.join()
     result=env['result'];recs=result if isinstance(result,list) else [result]
     corrections=list(env.get('corrections') or [])
+    from app.v2_exceptions import Handler
+    from app.v2_layout import parse as layout_of
+    crops=os.getenv('V2_VERIFY_CROPS','1')!='0'
     for n,(rec,page) in enumerate(zip(recs,pages),1):
-        changes=verify(rec,page)
+        read=None
+        if crops:
+            h=Handler(page,layout_of(page),chat,max_calls=int(os.getenv('V2_VERIFY_MAX_CROPS','2')))
+            def read(block,what,h=h):
+                r=h.ask([block.id],what)
+                return [c for c in (r or {}).get('candidates') or [] if isinstance(c,str)]
+        changes=verify(rec,page,read=read)
         m.pages+=1;m.ocr_blocks+=len(page.blocks)
         if changes:
             m.corrections+=len(changes)
