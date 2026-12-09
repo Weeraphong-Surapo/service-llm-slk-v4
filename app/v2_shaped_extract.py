@@ -156,6 +156,10 @@ def extract_shaped(raw,task,schema,images,transcribe,chat,*,include_evidence=Fal
         for page,rec in enumerate(out,1):
             notes=reread_tax_ids(rec,page_images[page-1] if page-1<len(page_images) else None,chat)
             if notes:corrections.append({'page':page,'changes':notes})
+    if os.getenv('V2_DOCNO_REREAD','1')!='0':
+        for page,rec in enumerate(out,1):
+            notes=reread_doc_number(rec,page_images[page-1] if page-1<len(page_images) else None,chat)
+            if notes:corrections.append({'page':page,'changes':notes})
     if os.getenv('V2_POSTCHECK','1')!='0':
         import copy
         from .v2_postcheck import check
@@ -202,3 +206,39 @@ def reread_tax_ids(rec,im,chat):
             notes.append({'field':'tax_id','from':cur,'to':_digits(got),'reason':f'{side}_tax_id_reread_from_crop'});d[k]=_digits(got)
     return notes
 
+
+
+DOCNO_PROMPT=('ภาพนี้เป็นส่วนบนของใบกำกับภาษีหรือใบเสร็จ อ่านเลขที่เอกสาร (เลขที่ / No. / Invoice No. / เลขที่ใบกำกับ) ทีละตัวอักษรตามที่พิมพ์ '
+              'คงตัวอักษรนำหน้าทุกตัวรวมตัวอักษรไทย ตัว I กับ T ต่างกันที่ขีดล่าง ห้ามใช้เลขผู้เสียภาษี 13 หลัก ถ้าไม่เห็นชัดให้ตอบ null')
+
+
+def _doc_field(rec):
+    """(dict, key) of the document number: a top-level standard key, or one nested under 'document'."""
+    from .v2_postcheck import DOC_KEYS
+    for holder in (rec,rec.get('document')):
+        if isinstance(holder,dict):
+            for k in DOC_KEYS:
+                if isinstance(holder.get(k),str):return holder,k
+    return None,None
+
+
+def reread_doc_number(rec,im,chat):
+    """Bold serif "IV" is often read as "TV". Re-read a T-prefixed number from the page header and
+    accept only the single change T -> I at the first character; anything else keeps the original."""
+    if not isinstance(rec,dict) or not im:return []
+    d,k=_doc_field(rec)
+    if d is None:return []
+    cur=d[k];lead=len(cur)-len(cur.lstrip())
+    if not cur.strip().startswith('T') or len(cur.strip())<3:return []
+    try:
+        with Image.open(io.BytesIO(im)) as source:
+            w,h=source.size;crop=source.crop((0,0,w,int(h*0.38)));crop.thumbnail((1800,1800))
+            buf=io.BytesIO();crop.convert('RGB').save(buf,format='PNG')
+        sub=object_shape({'document_number':{'anyOf':[{'type':'string'},{'type':'null'}]}})
+        got=json.loads(chat(os.getenv('V2_STRUCTURER','qwen3-vl:8b-instruct'),base64.b64encode(buf.getvalue()).decode(),
+                            [{'role':'user','content':DOCNO_PROMPT}],sub)).get('document_number')
+    except (ValueError,TypeError,OSError,HTTPException):return []
+    squash=lambda x:re.sub(r'\s+','',x)
+    if not isinstance(got,str) or squash(got)!='I'+squash(cur)[1:]:return []
+    fixed=cur[:lead]+'I'+cur[lead+1:];d[k]=fixed
+    return [{'field':k,'from':cur,'to':fixed,'reason':'document_number_t_to_i_reread_from_crop'}]
