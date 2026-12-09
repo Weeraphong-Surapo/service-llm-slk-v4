@@ -67,6 +67,13 @@ def fix_tax_ids(rec, page, rows, changes):
         changes.append(note(V.path_str(paths['seller']), s, b, 'tax_ids_swapped_by_ocr_labels', 'ocr+rule'))
         changes.append(note(V.path_str(paths['buyer']), b, s, 'tax_ids_swapped_by_ocr_labels', 'ocr+rule'))
         return
+    # The buyer's id in the seller field while the buyer field is empty: OCR shows it under the buyer label.
+    if len(paths) == 2 and cur.get('seller') and not cur.get('buyer') and side_of.get(cur['seller']) == 'buyer':
+        s = V.get(rec, paths['seller'])
+        V.put(rec, paths['buyer'], cur['seller']); V.put(rec, paths['seller'], None)
+        changes.append(note(V.path_str(paths['buyer']), None, cur['seller'], 'tax_id_moved_to_buyer_by_ocr_label', 'ocr+rule'))
+        changes.append(note(V.path_str(paths['seller']), s, None, 'tax_id_moved_to_buyer_by_ocr_label', 'ocr+rule'))
+        cur['buyer'], cur['seller'] = cur['seller'], None
     want = {'seller': 'other', 'buyer': 'buyer'}
     for side, p in paths.items():
         other = next((cur[k] for k in cur if k != side), None)

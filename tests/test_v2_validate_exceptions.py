@@ -197,3 +197,13 @@ def test_thai_prefix_rule_never_touches_a_latin_prefixed_number():
     rec = {'document_number': 'IV2026100002'}
     verify(rec, pg, ('doc',), read=lambda b, what: ['V2026100002'])
     assert rec['document_number'] == 'IV2026100002'
+
+
+def test_buyer_id_in_seller_field_is_moved_by_the_buyer_label():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขประจำตัวผู้เสียภาษี 0745562010422', (100, 100, 700, 130), 0.97),
+                 ('ลูกค้า (CUSTOMER) บริษัท แสงไทย', (100, 400, 700, 430), 0.97),
+                 ('เลขประจำตัวผู้เสียภาษี: 0105549135760', (100, 440, 700, 470), 0.97)])
+    rec = {'seller': {'tax_id': '0105549135760'}, 'buyer': {'tax_id': None}}
+    verify(rec, pg, ('tax',))
+    assert rec == {'seller': {'tax_id': '0745562010422'}, 'buyer': {'tax_id': '0105549135760'}}
