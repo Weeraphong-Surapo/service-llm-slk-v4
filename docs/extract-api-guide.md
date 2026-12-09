@@ -124,6 +124,17 @@ Response `200`
 - แนะนำให้ดึงผลทุก 3–10 วินาที
 - ผลจะเก็บไว้ **24 ชั่วโมง** หลังงานจบ จากนั้นจะได้ `404`
 
+ช่องเสริม (เพิ่มเข้ามา ไม่กระทบโปรแกรมเดิม)
+
+| ช่อง | เมื่อไหร่ | ความหมาย |
+|---|---|---|
+| `stage` | ระหว่าง `running` | ขั้นที่กำลังทำ: `preprocessing`, `ocr_processing`, `layout_processing`, `validation`, `vlm_fallback` |
+| `review_required` | `completed` ของงานที่อ่านแบบ OCR-first (เช่น bank statement) | `true` = มีบางช่องที่ระบบยืนยันไม่ได้ ดูรายการได้จาก `review` เมื่อส่ง `include_evidence=true` |
+
+เมื่อส่ง `include_evidence=true` แต่ละรายการใน `corrections[].changes[]` มี `field`, `from`, `to`, `reason` เหมือนเดิม
+และเพิ่ม `original_value`, `corrected_value`, `source` (`rule` = กฎตรวจสอบ, `ocr+rule` = OCR ยืนยัน,
+`vlm_candidate+rule` = อ่านภาพส่วนที่สงสัยซ้ำแล้วกฎยืนยัน) รายละเอียดใน [ocr-first-pipeline.md](ocr-first-pipeline.md)
+
 ### 3.3 ยกเลิกงาน
 
 `POST /api/v2/extract/{job_id}/cancel`
