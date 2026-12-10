@@ -23,18 +23,36 @@ from .v2_exceptions import note
 from .v2_layout import group_rows
 
 ID_RUN = re.compile(r'\d[\d\s-]{11,22}\d')
+TAX_LABEL = re.compile(r'ภาษ|ภาช|ภาซ|ประจ|tax\s*id|tax\s*no|ผู้เสีย|ผูเสีย|ผู่เส', re.I)
+
+
+RUN12 = re.compile(r'\d[\d\s-]{10,22}\d')
+
+
+def digit_runs(page):
+    """[(digits, block)] for every 12-14 digit run on the page, valid or not (to locate misread ids)."""
+    return [(re.sub(r'\D', '', m.group()), b) for b in page.blocks for m in RUN12.finditer(b.text)
+            if 12 <= len(re.sub(r'\D', '', m.group())) <= 14]
 
 
 def ocr_tax_ids(page, rows):
-    """[(13 digits, block, side)] for every check-digit-valid tax id printed on the page."""
+    """[(13 digits, block, side)] for every check-digit-valid tax id printed on the page.
+
+    A 12-digit run beside a tax-id label whose zero-prefixed form passes the check digit is the same id with
+    its leading 0 lost (often eaten by a bracket, "(105550090936")."""
     out, seen = [], set()
     for b in page.blocks:
-        for m in ID_RUN.finditer(b.text):
+        for m in RUN12.finditer(b.text):
             d = re.sub(r'\D', '', m.group())
+            padded = False
+            if len(d) == 12 and TAX_LABEL.search(b.text[:m.start()] + ' ' + V.label_context(rows, b.id, before=1)) \
+                    and V.valid_tax_id('0' + d):
+                d, padded = '0' + d, True
             if len(d) == 13 and V.valid_tax_id(d) and d not in seen:
                 seen.add(d)
                 ctx = b.text[:m.start()] + ' ' + V.label_context(rows, b.id, before=4)
-                out.append((d, b, 'buyer' if V.BUYER_LABEL.search(ctx) else 'other'))
+                # A repaired id is weaker evidence: it may only fill a party whose counterpart is already known.
+                out.append((d, b, 'repaired' if padded else 'buyer' if V.BUYER_LABEL.search(ctx) else 'other'))
     return out
 
 
@@ -80,16 +98,23 @@ def fix_tax_ids(rec, page, rows, changes):
         mine = cur.get(side)
         if mine and mine in side_of and mine != other:
             continue  # printed on the page and not the other party's: keep
+        if mine and mine != other and any(len(d) == 13 and V.digits_close(d, mine, 2) for d, _ in digit_runs(page)):
+            continue  # a valid VLM reading of an id OCR misread by a digit or two: keep
         if mine and mine == other and side_of.get(mine) == want[side]:
             continue  # the shared id really is this side's; the other side is fixed in its own turn
         pool = [d for d, _, s in ids if d != other and s == want[side]]
-        if not pool and not mine and other and len(ids) == 2 and other in side_of:
-            # Receipts often print the customer's id without a customer label: with exactly two ids on the page
-            # and one already the other party's, the remaining id is this party's, provided the issuer's id is
-            # printed above the customer's (the header comes first), as on every document type seen.
+        if not pool and not mine and other:
+            # Receipts often print the customer's id without a customer label: when exactly one other valid id is
+            # printed and the other party's id (read by the VLM, possibly misread by OCR) is found on the page,
+            # the remaining id is this party's, provided the issuer's id is printed above the customer's.
             y = {d: b.bbox[1] for d, b, _ in ids}
-            rest = [d for d in y if d != other]
-            if rest and ((side == 'buyer' and y[rest[0]] > y[other]) or (side == 'seller' and y[rest[0]] < y[other])):
+            other_y = y.get(other)
+            if other_y is None:
+                near = [b.bbox[1] for d, b in digit_runs(page) if len(d) == 13 and V.digits_close(d, other, 2)]
+                other_y = near[0] if len(near) == 1 else None
+            rest = [d for d in y if d != other and not V.digits_close(d, other, 2)]
+            if other_y is not None and len(rest) == 1 and \
+                    ((side == 'buyer' and y[rest[0]] > other_y) or (side == 'seller' and y[rest[0]] < other_y)):
                 pool = rest
         if len(pool) == 1 and pool[0] != mine:
             old = V.get(rec, p)
@@ -276,7 +301,6 @@ def fix_amounts(rec, page, rows, changes):
                         rows_[i][akey] = None
 
 
-TAX_LABEL = re.compile(r'ภาษ|ภาช|ภาซ|ประจ|tax\s*id|tax\s*no|ผู้เสีย|ผูเสีย|ผู่เส', re.I)
 DOC_LABEL_FUZZY = re.compile(r'^\s*(?:เล\S{0,4}ที|no\.?)', re.I)
 
 

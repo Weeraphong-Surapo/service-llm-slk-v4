@@ -207,3 +207,25 @@ def test_buyer_id_in_seller_field_is_moved_by_the_buyer_label():
     rec = {'seller': {'tax_id': '0105549135760'}, 'buyer': {'tax_id': None}}
     verify(rec, pg, ('tax',))
     assert rec == {'seller': {'tax_id': '0745562010422'}, 'buyer': {'tax_id': '0105549135760'}}
+
+
+def test_buyer_id_with_lost_leading_zero_when_seller_id_is_misread_by_ocr():
+    from app.v2_verify import verify
+    pg = _vpage([('เละติปร:จาคาผ:สนลาย: 0115547002251', (900, 1130, 1500, 1160), 0.78),   # seller id, OCR misread
+                 ('เลินที่ฝเพินภาษ: (105550090936', (900, 2010, 1500, 2040), 0.78)])     # buyer id, 0 eaten by "("
+    rec = {'seller': {'tax_id': '0115547002851'}, 'buyer': {'tax_id': None}}
+    verify(rec, pg, ('tax',))
+    assert rec == {'seller': {'tax_id': '0115547002851'}, 'buyer': {'tax_id': '0105550090936'}}
+    # Without a tax-id label the 12-digit run is not taken as an id.
+    pg = _vpage([('0115547002251', (900, 1130, 1500, 1160), 0.78), ('Ref (105550090936', (900, 2010, 1500, 2040), 0.78)])
+    rec = {'seller': {'tax_id': '0115547002851'}, 'buyer': {'tax_id': None}}
+    verify(rec, pg, ('tax',))
+    assert rec['buyer']['tax_id'] is None
+
+
+def test_repaired_id_never_fills_a_party_on_its_own():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขผู้เสียภาษี (105550090936', (900, 2010, 1500, 2040), 0.78)])
+    rec = {'seller': {'tax_id': None}, 'buyer': {'tax_id': None}}
+    verify(rec, pg, ('tax',))
+    assert rec == {'seller': {'tax_id': None}, 'buyer': {'tax_id': None}}
