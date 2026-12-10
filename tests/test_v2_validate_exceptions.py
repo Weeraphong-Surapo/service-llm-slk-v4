@@ -250,3 +250,73 @@ def test_number_fields_holding_a_tax_id_are_fixed_from_the_sibling_or_cleared():
     rec = {'document': {'doc_no': '17/0-99', 'tax_no': '0125567010086'}}   # sibling not on the page: not copied
     verify(rec, pg, ('doc',))
     assert rec['document']['tax_no'] is None
+
+
+def _ds_page():
+    return _vpage([('17', (2239, 320, 2290, 350), 0.99), ('0-36', (2219, 404, 2300, 434), 0.99),
+                   ('ต้นฉบับบิลเงินสด/ใบกำกับภาษี', (1767, 553, 2400, 590), 0.99),
+                   ('เลขประจำตัวผู้เสียภาษี', (216, 657, 600, 690), 0.99), ('0125567010086', (644, 656, 900, 690), 0.99),
+                   ('เลขประจำตัวผู้เสียภาษี', (2008, 641, 2400, 670), 0.99),
+                   ('ได้รับเงินจาก', (230, 740, 420, 770), 0.99), ('บริษัท ดูเอ็กซ์ กรุ้ป จำกัด', (574, 722, 1000, 760), 0.97),
+                   ('0105557047106', (2129, 730, 2400, 760), 0.99)], )
+
+
+def test_customer_box_side_fixes_swapped_ids_and_the_ar_code():
+    from app.v2_verify import verify
+    page_ = _ds_page(); page_.width = 2550
+    rec = {'document': {'seller_tax_id': '0125567010086', 'buyer_tax_id': '0105557047106', 'ar_code': '0105557047106',
+                        'buyer_name': 'บริษัท ดูเอ็กซ์ กรุ๊ป จำกัด'}}
+    verify(rec, page_, ('tax',))
+    d = rec['document']
+    assert (d['seller_tax_id'], d['buyer_tax_id'], d['ar_code']) == ('0105557047106', '0125567010086', '0125567010086')
+    rec = {'document': {'buyer_tax_id': '0125567010086', 'ar_code': '0125567010086'}}   # already right: untouched
+    assert verify(rec, page_, ('tax',)) == []
+
+
+def test_customer_box_rule_needs_ids_on_opposite_halves():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขประจำตัวผู้เสียภาษีอากร 0105550090936', (40, 150, 800, 180), 0.99), ('นามผู้ซื้อ คุณณัฐ', (40, 200, 600, 230), 0.99),
+                 ('เลขประจำตัวผู้เสียภาษีอากร 3 1018 00812 46 2', (40, 330, 800, 360), 0.99)])
+    pg.width = 2000
+    rec = {'seller': {'tax_id': '0105550090936'}, 'buyer': {'tax_id': '0105550090936'}}
+    before = json.loads(json.dumps(rec))
+    from app.v2_verify import fix_sides_by_buyer_box
+    from app.v2_layout import group_rows
+    ch = []; fix_sides_by_buyer_box(rec, pg, group_rows(pg.blocks), ch)
+    assert rec == before and ch == []
+
+
+def test_tax_invoice_number_gets_lookalike_repair_but_never_a_label_fill():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขที่', (1500, 100, 1600, 130), 0.99), ('1V690230', (1650, 100, 1900, 130), 0.92)])
+    rec = {'document': {'doc_no': 'TV690230', 'tax_no': 'TV690230'}}
+    verify(rec, pg, ('doc',))
+    assert rec['document'] == {'doc_no': 'IV690230', 'tax_no': 'IV690230'}
+    rec = {'document': {'doc_no': 'IV690230', 'tax_no': None}}       # credit sale: tax_no intentionally empty
+    verify(rec, pg, ('doc',))
+    assert rec['document']['tax_no'] is None
+
+
+def test_tax_invoice_number_follows_an_ocr_backed_document_number():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขที่ IV690230', (1500, 100, 1900, 130), 0.95)])
+    rec = {'document': {'doc_no': 'IV690230', 'tax_no': 'TV690230'}}
+    verify(rec, pg, ('doc',))
+    assert rec['document']['tax_no'] == 'IV690230'
+    rec = {'document': {'doc_no': 'IV690230', 'tax_no': 'IV690231'}}   # a different number: untouched
+    verify(rec, pg, ('doc',))
+    assert rec['document']['tax_no'] == 'IV690231'
+
+
+def test_tax_number_sync_with_glued_label_and_with_a_proven_document_number():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขที1V690230', (1500, 100, 1900, 130), 0.91)])
+    rec = {'document': {'doc_no': 'IV690230', 'tax_no': 'TV690230'}}
+    verify(rec, pg, ('doc',))
+    assert rec['document']['tax_no'] == 'IV690230'
+    pg = _vpage([('เลขที่V690231', (1500, 100, 1900, 130), 0.96)])
+    rec = {'document': {'doc_no': 'IV690231', 'tax_no': 'TV690231'}}
+    verify(rec, pg, ('doc',))
+    assert rec['document']['tax_no'] == 'TV690231'                 # nothing proves the I
+    verify(rec, pg, ('doc',), prior=[{'field': 'doc_no', 'from': 'TV690231', 'to': 'IV690231', 'reason': 'document_number_t_to_i_reread_from_crop'}])
+    assert rec['document']['tax_no'] == 'IV690231'

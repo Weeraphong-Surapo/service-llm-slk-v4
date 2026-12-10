@@ -122,15 +122,82 @@ def fix_tax_ids(rec, page, rows, changes):
             changes.append(note(V.path_str(p), old, pool[0], 'tax_id_from_ocr_checksum_side', 'ocr+rule'))
 
 
+BUYER_BOX = re.compile(r'ลูกค้า|ผู้ซื้อ|customer|sold\s*to|bill\s*to|buyer|นามผู้|ได้รับเงินจาก|received\s*from', re.I)
+AR_KEY = re.compile(r'(^|_)ar_?(code|id)$|customer_?(code|id)$|รหัสลูกหนี้', re.I)
+
+
+def fix_sides_by_buyer_box(rec, page, rows, changes):
+    """Two tax ids printed on opposite halves of the page and every customer label ("ได้รับเงินจาก",
+    "นามผู้ซื้อ", "Customer", ...) on one half: the id on that half is the buyer's. Fixes a VLM that gave the
+    seller's id as the buyer's (and the reverse). An AR/customer code that mirrored the wrong buyer id follows."""
+    paths = _party_paths(rec)
+    if 'buyer' not in paths:
+        return
+    ids = [(d, b) for d, b, s in ocr_tax_ids(page, rows) if s != 'repaired']
+    if len(ids) != 2:
+        return
+    half = lambda b: (b.bbox[0] + b.bbox[2]) / 2 > page.width / 2
+    (d1, b1), (d2, b2) = ids
+    if half(b1) == half(b2):
+        return
+    labels = [b for b in page.blocks if BUYER_BOX.search(b.text) and not RUN12.search(b.text)]
+    sides = {half(b) for b in labels}
+    if len(sides) != 1:
+        return
+    s = sides.pop()
+    buyer_id, seller_id = (d1, d2) if half(b1) == s else (d2, d1)
+    name_p = next((p for p, v in V.header_paths(rec) if isinstance(v, str) and len(v) >= 4 and re.search(r'name|ชื่อ', str(p[-1]), re.I)
+                   and V.BUYER_KEY.search(' '.join(str(x) for x in p))), None)
+    if name_p:
+        ev = V.locate(V.get(rec, name_p), page, rows)
+        by_id = {b.id: b for b in page.blocks}
+        nb = [by_id[i] for i in ev['blocks'] if i in by_id]
+        if len(nb) == 1 and half(nb[0]) != s:
+            return  # the buyer's name is printed on the other half: the layout signal is not consistent
+    cur_b = V.tax_id_digits(V.get(rec, paths['buyer']))
+    if cur_b == buyer_id or (cur_b is not None and cur_b != seller_id):
+        return
+    old_b = V.get(rec, paths['buyer'])
+    V.put(rec, paths['buyer'], buyer_id)
+    changes.append(note(V.path_str(paths['buyer']), old_b, buyer_id, 'buyer_tax_id_from_customer_box_side', 'ocr+rule'))
+    if 'seller' in paths and V.tax_id_digits(V.get(rec, paths['seller'])) == buyer_id:
+        old_s = V.get(rec, paths['seller']); V.put(rec, paths['seller'], seller_id)
+        changes.append(note(V.path_str(paths['seller']), old_s, seller_id, 'buyer_tax_id_from_customer_box_side', 'ocr+rule'))
+    if old_b is not None:
+        for p, v in list(V.header_paths(rec)):
+            if AR_KEY.search(str(p[-1])) and isinstance(v, str) and V.tax_id_digits(v) == cur_b:
+                V.put(rec, p, buyer_id)
+                changes.append(note(V.path_str(p), v, buyer_id, 'customer_code_follows_buyer_tax_id', 'ocr+rule'))
+
+
+CODE = re.compile(r'[A-Za-z0-9][A-Za-z0-9/.\-]{3,}')
+
+
 def _tokens(page):
+    """Whitespace tokens, plus Latin codes inside tokens glued to a Thai label ("เลขที1V690230" -> "1V690230")."""
     for b in page.blocks:
         for m in re.finditer(r'[^\s:：|]+', b.text):
             yield m.group(), b
+            for c in CODE.findall(m.group()):
+                if c != m.group():
+                    yield c, b
 
 
 def fix_document_number(rec, page, rows, changes):
-    for p, v in V.header_paths(rec):
-        if not V.DOCNO_KEY.search(str(p[-1])):
+    for p, v in list(V.header_paths(rec)):
+        if V.DOCNO_KEY.search(str(p[-1])):
+            pass
+        elif TAXNO_KEY.search(str(p[-1])):
+            # A tax-invoice number gets only the look-alike repair (I read as T/1). It is never filled from a label:
+            # many tasks leave it empty on purpose (credit sales).
+            cur = v if isinstance(v, str) else None
+            if cur:
+                hits = {_merge_i(cur, t) for t, _ in _tokens(page) if _merge_i(cur, t)}
+                if len(hits) == 1:
+                    new = hits.pop(); V.put(rec, p, new)
+                    changes.append(note(V.path_str(p), cur, new, 'document_number_ocr_lookalike', 'ocr+rule'))
+            continue
+        else:
             continue
         cur = v if isinstance(v, str) else None
         toks = list(_tokens(page))
@@ -234,6 +301,31 @@ def fix_number_is_tax_id(rec, page, rows, changes):
             node[k] = new
             changes.append(note(V.path_str(h + (k,)), old, new,
                                 'number_field_was_tax_id_used_' + good[0] if good else 'number_field_was_tax_id', 'ocr+rule'))
+
+
+def _same_number_other_glyph(a, b):
+    """Two readings of one code that differ only in I-like glyphs (I, T, J, 1, l) inside the letter prefix."""
+    if not (isinstance(a, str) and isinstance(b, str)) or len(a) != len(b) or a == b:
+        return False
+    shared = next((i for i in range(len(a) - 2) if a[i:i + 3] == b[i:i + 3] and a[i:i + 3].isdigit()), len(a))
+    return all(i < shared and {x, y} <= set('ITJ1l') for i, (x, y) in enumerate(zip(a, b)) if x != y)
+
+
+def sync_tax_invoice_number(rec, page, changes, proven=()):
+    """A tax-invoice number that reads the document number with another I-like glyph follows the document
+    number when OCR backs the document number (an exact token, or OCR's '1' at that glyph)."""
+    toks = [t for t, _ in _tokens(page)]
+    for h in [()] + [(k,) for k, v in rec.items() if isinstance(v, dict)]:
+        node = V.get(rec, h) if h else rec
+        doc = next((node[k] for k in node if isinstance(k, str) and V.DOCNO_KEY.search(k) and isinstance(node[k], str)), None)
+        for k in [k for k in node if isinstance(k, str) and TAXNO_KEY.search(k)]:
+            tax = node[k]
+            if not _same_number_other_glyph(doc, tax):
+                continue
+            backed = doc in proven or any(V.compact_id(t) == V.compact_id(doc) for t in toks) or any(_merge_i(tax, t) == doc for t in toks)
+            if backed:
+                node[k] = doc
+                changes.append(note(V.path_str(h + (k,)), tax, doc, 'tax_invoice_number_follows_document_number', 'ocr+rule'))
 
 
 def _prefix_letter_swap(a, b):
@@ -401,20 +493,24 @@ def crop_document_number(rec, page, rows, changes, read):
         return
 
 
-def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None):
+def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=()):
     """Apply OCR-proved fixes to one page result in place; return the change notes.
-    read(block, what) -> candidate strings from a VLM crop read (None: no crop reads)."""
+    read(block, what) -> candidate strings from a VLM crop read (None: no crop reads).
+    prior: change notes already applied to this page by earlier rules (their values count as proven)."""
     if not isinstance(rec, dict) or page is None or not page.blocks:
         return []
     rows = group_rows(page.blocks)
     changes = []
     if 'tax' in enabled_rules:
         fix_tax_ids(rec, page, rows, changes)
+        fix_sides_by_buyer_box(rec, page, rows, changes)
         if read:
             crop_tax_ids(rec, page, rows, changes, read)
     if 'doc' in enabled_rules:
         fix_number_is_tax_id(rec, page, rows, changes)
         fix_document_number(rec, page, rows, changes)
+        proven = {c.get('to') for c in list(prior) + changes if isinstance(c.get('to'), str) and 'document_number' in str(c.get('reason'))}
+        sync_tax_invoice_number(rec, page, changes, proven)
         if read:
             crop_document_number(rec, page, rows, changes, read)
     if 'amount' in enabled_rules:

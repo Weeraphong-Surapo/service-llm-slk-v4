@@ -571,7 +571,8 @@ def verified_extract(raw,shape,evidence,speed):
             def read(block,what,h=h):
                 r=h.ask([block.id],what)
                 return [c for c in (r or {}).get('candidates') or [] if isinstance(c,str)]
-        changes=verify(rec,page,read=read)
+        prior=[c for e in corrections if e['page']==n for c in e['changes']]
+        changes=verify(rec,page,read=read,prior=prior)
         m.pages+=1;m.ocr_blocks+=len(page.blocks)
         if changes:
             m.corrections+=len(changes)
