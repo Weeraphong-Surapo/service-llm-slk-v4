@@ -339,3 +339,18 @@ def test_ar_code_seller_id_fixed_from_ocr_without_a_seller_field():
     rec = {'document': {'buyer_tax_id': '0125567010086', 'ar_code': '0105557047106'}}
     verify(rec, page_, ('tax',))
     assert rec['document']['ar_code'] == '0125567010086'
+
+
+def test_cleared_document_number_is_reread_from_the_header_and_tax_no_follows():
+    from app.v2_verify import verify
+    page_ = _ds_page(); page_.width = 2550; page_.height = 3300
+    asks = []
+    def read(block, what, bbox=None, schema=None):
+        asks.append(bbox)
+        return {'book_no': '17', 'number': '0-36'} if schema else []
+    rec = {'document': {'doc_no': '0125567010086', 'tax_no': '0105557047106', 'buyer_tax_id': '0125567010086'}}
+    verify(rec, page_, ('doc',), read=read, task='ถ้ามี เลขที่ เล่มที่ ให้ใส่ เล่มที่/เลขที่')
+    assert rec['document']['doc_no'] == '17/0-36' and rec['document']['tax_no'] == '17/0-36' and asks[0][0] > 1000
+    rec = {'document': {'doc_no': '0125567010086', 'tax_no': None}}
+    verify(rec, page_, ('doc',), read=lambda b, w, bbox=None, schema=None: {'book_no': '17', 'number': '0-99'} if schema else [], task='เล่มที่')
+    assert rec['document']['doc_no'] is None                       # 0-99 is not printed on the page: not accepted

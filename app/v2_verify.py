@@ -494,7 +494,7 @@ def crop_document_number(rec, page, rows, changes, read):
         return
 
 
-def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=()):
+def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(), task=''):
     """Apply OCR-proved fixes to one page result in place; return the change notes.
     read(block, what) -> candidate strings from a VLM crop read (None: no crop reads).
     prior: change notes already applied to this page by earlier rules (their values count as proven)."""
@@ -511,6 +511,8 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
             crop_tax_ids(rec, page, rows, changes, read)
     if 'doc' in enabled_rules:
         fix_number_is_tax_id(rec, page, rows, changes)
+        if read:
+            refill_document_number(rec, page, rows, changes, read, task)
         fix_document_number(rec, page, rows, changes)
         proven = {c.get('to') for c in list(prior) + changes if isinstance(c.get('to'), str) and 'document_number' in str(c.get('reason'))}
         sync_tax_invoice_number(rec, page, changes, proven)
@@ -614,3 +616,35 @@ def fix_same_id_both_parties(rec, page, rows, changes):
     if ok:
         old = V.get(rec, paths['buyer']); V.put(rec, paths['buyer'], y)
         changes.append(note(V.path_str(paths['buyer']), old, y, 'buyer_tax_id_was_the_seller_id', 'ocr+rule'))
+
+
+def refill_document_number(rec, page, rows, changes, read, task=''):
+    """A document number cleared because the VLM put a tax id there is re-read from a crop of the page header
+    (book number and number, the right half and top third, where Thai forms print «เล่มที่»/«เลขที่»).
+    Accepted only when every part of the reading is printed on the page per OCR and it is not a tax id.
+    Tax-invoice numbers cleared for the same reason take the same value (the VLM had meant to fill them)."""
+    cleared = [c['field'] for c in changes if c.get('reason') == 'number_field_was_tax_id']
+    targets = [p for p, _ in V.header_paths(rec) if V.path_str(p) in cleared and V.DOCNO_KEY.search(str(p[-1]))]
+    if not targets or read is None:
+        return
+    from .v2_output_shape import object_shape
+    sub = object_shape({'book_no': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}, 'number': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}})
+    bbox = (page.width * 0.45, 0, page.width, page.height * 0.32)
+    r = read(None, 'เลขที่ของเอกสารนี้ในหัวกระดาษ: book_no คือค่าหลังป้าย «เล่มที่» (ถ้าไม่มีให้ null) number คือค่าหลังป้าย «เลขที่» / No. '
+                   'ไม่ใช่เลขประจำตัวผู้เสียภาษี 13 หลัก ไม่ใช่วันที่ และไม่ใช่เลขใบสั่งซื้อ', bbox=bbox, schema=sub) or {}
+    num = (r.get('number') or '').strip() if isinstance(r.get('number'), str) else ''
+    book = (r.get('book_no') or '').strip() if isinstance(r.get('book_no'), str) else ''
+    if not num or len(re.sub(r'\D', '', num)) >= 13 or not re.search(r'\d', num) or V.DATE.fullmatch(num):
+        return
+    value = f'{book}/{num}' if book and 'เล่มที่' in (task or '') else num
+    if not _on_page(value, page):
+        return
+    for p in targets:
+        V.put(rec, p, value)
+        changes.append(note(V.path_str(p), None, value, 'document_number_crop_reread_after_tax_id', 'vlm_candidate+rule'))
+        holder = p[:-1]
+        node = V.get(rec, holder) if holder else rec
+        for k in [k for k in node if isinstance(k, str) and TAXNO_KEY.search(k)]:
+            if V.path_str(holder + (k,)) in cleared and node[k] is None:
+                node[k] = value
+                changes.append(note(V.path_str(holder + (k,)), None, value, 'tax_invoice_number_follows_document_number', 'vlm_candidate+rule'))

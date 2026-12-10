@@ -570,11 +570,12 @@ def verified_extract(raw,shape,evidence,speed):
         read=None
         if crops:
             h=Handler(page,layout_of(page),chat,max_calls=int(os.getenv('V2_VERIFY_MAX_CROPS','2')))
-            def read(block,what,h=h):
-                r=h.ask([block.id],what)
+            def read(block,what,h=h,bbox=None,schema=None):
+                r=h.ask([block.id] if block is not None else [],what,bbox=bbox,schema=schema)
+                if schema is not None:return r
                 return [c for c in (r or {}).get('candidates') or [] if isinstance(c,str)]
         prior=[c for e in corrections if e['page']==n for c in e['changes']]
-        changes=verify(rec,page,read=read,prior=prior)
+        changes=verify(rec,page,read=read,prior=prior,task=shape[0])
         m.pages+=1;m.ocr_blocks+=len(page.blocks)
         if changes:
             m.corrections+=len(changes)
