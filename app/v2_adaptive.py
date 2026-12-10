@@ -83,9 +83,9 @@ def sources(raw,images,schema):
     with pymupdf.open(stream=raw,filetype='pdf') as doc:
         if doc.needs_pass or not 1<=len(doc)<=20:raise ValueError('invalid_document')
         for p in doc:
-            if math.ceil(p.rect.width*250/72)*math.ceil(p.rect.height*250/72)>14_000_000:raise ValueError('page_pixel_limit')
+            from .v2_ocr import render_dpi, render
             native=native_record(p,schema)
-            yield (native,None) if native is not None else (None,p.get_pixmap(dpi=250,alpha=False).tobytes('png'))
+            yield (native,None) if native is not None else (None,render(p,render_dpi(p,250)))
 
 
 def label_region(spatial,key):

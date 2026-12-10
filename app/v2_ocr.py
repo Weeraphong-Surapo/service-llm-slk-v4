@@ -267,6 +267,35 @@ def _ocr_image(im, prov):
     return im, rows, 0.0
 
 
+def render_dpi(page, wanted, max_pixels=MAX_PIXELS):
+    """Render resolution for a PDF page: `wanted`, lowered so the image stays within max_pixels.
+
+    Scanners often save a scan with one point per pixel, so an A4 scan shows up as a 1900x2780-point (66 cm)
+    page: at 250 dpi it would be 64 MP. Lowering the dpi then renders the scan at its own resolution, so no
+    detail is lost. Pages that would end up too small to read are refused."""
+    w, h = page.rect.width, page.rect.height
+    d = float(wanted)
+    # A page that is one scanned image gains nothing above the scan's own resolution.
+    try:
+        full = [i for i in page.get_image_info() if (i['bbox'][2] - i['bbox'][0]) * (i['bbox'][3] - i['bbox'][1]) > 0.9 * w * h]
+    except Exception:
+        full = []
+    if len(full) == 1 and full[0].get('width'):
+        native = 72 * full[0]['width'] / max(1.0, full[0]['bbox'][2] - full[0]['bbox'][0])
+        d = min(d, max(native, 72 * 1600 / max(w, h)))  # but keep at least 1600 px on the long side
+    if w * h * (d / 72) ** 2 > max_pixels:
+        d = 72 * math.sqrt(max_pixels / (w * h)) * 0.995  # margin for pixel rounding
+    if max(w, h) * d / 72 < 1000:
+        raise ValueError('page_pixel_limit')
+    return d
+
+
+def render(page, dpi):
+    """PNG bytes of a page at a (possibly fractional) dpi."""
+    z = dpi / 72
+    return page.get_pixmap(matrix=pymupdf.Matrix(z, z), alpha=False).tobytes('png')
+
+
 def page_sources(raw, dpi=None):
     """Yield (page_no, PIL image, text-layer page or None, dpi) without loading every page at once."""
     dpi = dpi or _env_int('V2_OCR_DPI', 300, low=72)
@@ -275,14 +304,9 @@ def page_sources(raw, dpi=None):
             if doc.needs_pass or not 1 <= len(doc) <= MAX_PAGES:
                 raise ValueError('encrypted_or_page_limit')
             for n, p in enumerate(doc, 1):
-                d = dpi
-                if math.ceil(p.rect.width * d / 72) * math.ceil(p.rect.height * d / 72) > MAX_PIXELS:
-                    d = int(72 * math.sqrt(MAX_PIXELS / (p.rect.width * p.rect.height)))
-                    if d < 150:
-                        raise ValueError('page_pixel_limit')
-                pix = p.get_pixmap(dpi=d, alpha=False)
-                im = Image.open(io.BytesIO(pix.tobytes('png'))).convert('RGB')
-                yield n, im, p if text_layer_quality(p) else None, d
+                d = render_dpi(p, dpi)
+                im = Image.open(io.BytesIO(render(p, d))).convert('RGB')
+                yield n, im, p if text_layer_quality(p) else None, int(round(d))
     else:
         with Image.open(io.BytesIO(raw)) as src:
             if src.format not in ('PNG', 'JPEG') or src.width * src.height > MAX_PIXELS:

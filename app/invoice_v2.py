@@ -418,9 +418,10 @@ def images(raw):
     if raw.startswith(b'%PDF-'):
         with pymupdf.open(stream=raw,filetype='pdf') as doc:
             if doc.needs_pass or not 1<=len(doc)<=20:raise ValueError('encrypted_or_page_limit')
+            from app.v2_ocr import render_dpi, render
             for p in doc:
-                if math.ceil(p.rect.width*250/72)*math.ceil(p.rect.height*250/72)>14_000_000:raise ValueError('page_pixel_limit')
-                yield p.get_pixmap(dpi=250,alpha=False).tobytes('png')
+                # Large page sizes (scans saved at one point per pixel) render at a lower dpi, i.e. at scan resolution.
+                yield render(p,render_dpi(p,250))
     else:
         with Image.open(io.BytesIO(raw)) as im:
             if im.format not in ('PNG','JPEG') or im.width*im.height>14_000_000:raise ValueError('unsupported_image')

@@ -136,3 +136,19 @@ def test_paddle_runtime_error_becomes_fallback(monkeypatch):
     with pytest.raises(O.OCRUnavailable):
         p.read(Image.new('RGB', (50, 50), 'white'))
     assert p.error is None  # not permanent: the next page tries Paddle again
+
+
+def test_large_point_size_scan_renders_at_scan_resolution():
+    from app import invoice_v2 as v
+    doc = pymupdf.open(); p = doc.new_page(width=1900, height=2780)    # an A4 scan saved at 1 pt per pixel
+    im = Image.new('RGB', (1898, 2777), 'white'); buf = io.BytesIO(); im.save(buf, format='PNG')
+    p.insert_image(p.rect, stream=buf.getvalue()); raw = doc.tobytes()
+    png = next(v.images(raw))
+    w, h = Image.open(io.BytesIO(png)).size
+    assert abs(w - 1900) <= 2 and abs(h - 2780) <= 2      # the scan's own resolution, not upscaled
+    assert next(O.page_sources(raw))[1].size == (w, h)
+    big = pymupdf.open(); big.new_page(width=8000, height=11000)      # no image: capped at 14 MP
+    w, h = Image.open(io.BytesIO(next(v.images(big.tobytes())))).size
+    assert w * h <= 14_000_000 and max(w, h) > 4000
+    a4 = pymupdf.open(); a4.new_page()                                 # an ordinary page keeps 250 dpi
+    assert Image.open(io.BytesIO(next(v.images(a4.tobytes())))).size == (2066, 2924)
