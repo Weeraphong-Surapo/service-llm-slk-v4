@@ -281,6 +281,15 @@ def _on_page(code, page):
     return bool(parts) and all(p and p in text for p in parts)
 
 
+def _near_tax_id(v, known):
+    """An all-digit value within two digit edits of a party's tax id: that id read with a digit lost or changed
+    (010557047106 for 0105557047106). Document numbers that long never sit that close to a printed tax id."""
+    if not (isinstance(v, str) and re.fullmatch(r'[\d\s-]+', v.strip())):
+        return False
+    d = re.sub(r'\D', '', v)
+    return 10 <= len(d) <= 14 and any(abs(len(d) - len(k)) <= 2 and V.edit_distance(d, k) <= 2 for k in known)
+
+
 def fix_number_is_tax_id(rec, page, rows, changes):
     """A document-number or tax-invoice-number field holding a party's tax id is certainly wrong: a document is
     never numbered with a 13-digit id printed on it. Use a sibling number field of the same record whose value
@@ -291,7 +300,7 @@ def fix_number_is_tax_id(rec, page, rows, changes):
     for h in [()] + [(k,) for k, v in rec.items() if isinstance(v, dict)]:
         node = V.get(rec, h) if h else rec
         keys = [k for k in node if isinstance(k, str) and (V.DOCNO_KEY.search(k) or TAXNO_KEY.search(k))]
-        bad = [k for k in keys if isinstance(node[k], str) and V.tax_id_digits(node[k]) in known]
+        bad = [k for k in keys if isinstance(node[k], str) and (V.tax_id_digits(node[k]) in known or _near_tax_id(node[k], known))]
         if not bad:
             continue
         good = [k for k in keys if k not in bad and isinstance(node[k], str) and node[k].strip()
@@ -427,6 +436,86 @@ def fix_amounts(rec, page, rows, changes):
                         rows_[i][akey] = None
 
 
+AMOUNT_KEYS = {
+    'sum': re.compile(r'^(sum_of_item_amount|sum_of_items?|items?_total)$', re.I),
+    'disc': re.compile(r'^discount(_amount)?$', re.I),
+    'before': re.compile(r'^(before_tax(_amount)?|amount_before_(tax|vat)|total_before_(tax|vat)|pre_?tax(_amount)?)$', re.I),
+    'vat': re.compile(r'^(tax_amount|vat_amount|vat)$', re.I),
+    'grand': re.compile(r'^(grand_total|total_including_vat|total_amount|net_debt_amount)$', re.I),
+    'except': re.compile(r'^(except_tax_amount|exempt(_tax)?_amount|non_?vat_amount)$', re.I),
+    'rate': re.compile(r'^(tax_rate|vat_rate)$', re.I),
+}
+AMOUNT_TEXT = re.compile(r'\s*-?\d[\d,]*(\.\d+)?\s*')
+
+
+def _amount(v):
+    if type(v) in (int, float):
+        return Decimal(str(v))
+    if isinstance(v, str) and AMOUNT_TEXT.fullmatch(v):
+        return Decimal(v.replace(',', '').strip())
+    return None
+
+
+def _like(old, x, commas):
+    """x written the way the caller's field was written (number, or text with the same decimals and separators)."""
+    if not isinstance(old, str):
+        return int(x) if isinstance(old, int) and x == int(x) else float(x)
+    places = len(old.strip().split('.')[1]) if '.' in old else 2
+    return f'{x:,.{places}f}' if commas else f'{x:.{places}f}'
+
+
+def fix_before_tax(rec, page, changes):
+    """A pre-tax amount that breaks before-tax + VAT (+ exempt) = total is grand total - VAT when that value is
+    proven twice: VAT is the tax rate of it, and it equals item sum - discount or is printed on the page. An
+    exempt amount that then has no room in the total is 0."""
+    on_page = {n for n, _ in _ocr_numbers(page)} if page is not None else set()
+    for h in [()] + [(k,) for k, v in rec.items() if isinstance(v, dict)]:
+        node = V.get(rec, h) if h else rec
+        keys = {}
+        for name, rx in AMOUNT_KEYS.items():
+            found = [k for k in node if isinstance(k, str) and rx.search(k)]
+            if name == 'grand':
+                found.sort(key=lambda k: 0 if k.lower() != 'total_amount' else 1)
+            if found:
+                keys[name] = found[0]
+        if not {'before', 'vat', 'grand'} <= keys.keys():
+            continue
+        val = {n: _amount(node[k]) for n, k in keys.items()}
+        g, vat, b = val['grand'], val['vat'], val['before']
+        if g is None or vat is None or vat <= 0 or (b is not None and b < 0):
+            continue
+        e = val.get('except') or Decimal(0)
+        if b is not None and abs(b + vat + e - g) <= Decimal('0.011'):
+            continue
+        rate = val.get('rate') if val.get('rate') not in (None, Decimal(0)) else Decimal(7)
+        x = g - vat
+        if x <= 0 or abs((x * rate / 100).quantize(Decimal('0.01')) - vat) > Decimal('0.021'):
+            continue
+        s, d = val.get('sum'), val.get('disc') or Decimal(0)
+        if not ((s is not None and abs(s - d - x) <= Decimal('0.011')) or x in on_page):
+            continue
+        commas = any(isinstance(node[k], str) and ',' in node[k] for k in keys.values())
+        if b is None or abs(b - x) > Decimal('0.011'):
+            new = _like(node[keys['before']], x, commas)
+            changes.append(note(V.path_str(h + (keys['before'],)), node[keys['before']], new, 'before_tax_from_total_minus_vat', 'rule'))
+            node[keys['before']] = new
+        if 'except' in keys and e != 0:
+            new = _like(node[keys['except']], Decimal(0), commas)
+            changes.append(note(V.path_str(h + (keys['except'],)), node[keys['except']], new, 'exempt_amount_no_room_in_total', 'rule'))
+            node[keys['except']] = new
+
+
+def fix_id_separators(rec, changes):
+    """A tax id or customer code printed with spaces or dashes (3 1018 00812 46 2) is returned as 13 digits."""
+    for p, v in list(V.header_paths(rec)):
+        if not (V.TAXID_KEY.search(str(p[-1])) or AR_KEY.search(str(p[-1]))) or not isinstance(v, str):
+            continue
+        if re.fullmatch(r'[\d\s-]+', v.strip()) and len(re.sub(r'\D', '', v)) == 13 and re.search(r'[\s-]', v.strip()):
+            new = re.sub(r'\D', '', v)
+            V.put(rec, p, new)
+            changes.append(note(V.path_str(p), v, new, 'tax_id_separators_removed', 'rule'))
+
+
 DOC_LABEL_FUZZY = re.compile(r'^\s*(?:เล\S{0,4}ที|no\.?)', re.I)
 
 
@@ -509,6 +598,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
         fix_ar_code(rec, changes, page, rows)
         if read:
             crop_tax_ids(rec, page, rows, changes, read)
+        fix_id_separators(rec, changes)
     if 'doc' in enabled_rules:
         fix_number_is_tax_id(rec, page, rows, changes)
         if read:
@@ -520,6 +610,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
             crop_document_number(rec, page, rows, changes, read)
     if 'amount' in enabled_rules:
         fix_amounts(rec, page, rows, changes)
+        fix_before_tax(rec, page, changes)
     return changes
 
 
@@ -619,12 +710,13 @@ def fix_same_id_both_parties(rec, page, rows, changes):
 
 
 def refill_document_number(rec, page, rows, changes, read, task=''):
-    """A document number cleared because the VLM put a tax id there is re-read from a crop of the page header
+    """A document number that is empty, or was cleared because the VLM put a tax id there, is re-read from a crop of the page header
     (book number and number, the right half and top third, where Thai forms print «เล่มที่»/«เลขที่»).
     Accepted only when every part of the reading is printed on the page per OCR and it is not a tax id.
     Tax-invoice numbers cleared for the same reason take the same value (the VLM had meant to fill them)."""
     cleared = [c['field'] for c in changes if c.get('reason') == 'number_field_was_tax_id']
-    targets = [p for p, _ in V.header_paths(rec) if V.path_str(p) in cleared and V.DOCNO_KEY.search(str(p[-1]))]
+    targets = [p for p, v in V.header_paths(rec) if V.DOCNO_KEY.search(str(p[-1]))
+               and (V.path_str(p) in cleared or v is None or (isinstance(v, str) and not v.strip()))]
     if not targets or read is None:
         return
     from .v2_output_shape import object_shape
@@ -632,6 +724,8 @@ def refill_document_number(rec, page, rows, changes, read, task=''):
     bbox = (page.width * 0.45, 0, page.width, page.height * 0.32)
     r = read(None, 'เลขที่ของเอกสารนี้ในหัวกระดาษ: book_no คือค่าหลังป้าย «เล่มที่» (ถ้าไม่มีให้ null) number คือค่าหลังป้าย «เลขที่» / No. '
                    'ไม่ใช่เลขประจำตัวผู้เสียภาษี 13 หลัก ไม่ใช่วันที่ และไม่ใช่เลขใบสั่งซื้อ', bbox=bbox, schema=sub) or {}
+    if not isinstance(r, dict):
+        r = {}
     num = (r.get('number') or '').strip() if isinstance(r.get('number'), str) else ''
     book = (r.get('book_no') or '').strip() if isinstance(r.get('book_no'), str) else ''
     if not num or len(re.sub(r'\D', '', num)) >= 13 or not re.search(r'\d', num) or V.DATE.fullmatch(num):
@@ -641,7 +735,8 @@ def refill_document_number(rec, page, rows, changes, read, task=''):
         return
     for p in targets:
         V.put(rec, p, value)
-        changes.append(note(V.path_str(p), None, value, 'document_number_crop_reread_after_tax_id', 'vlm_candidate+rule'))
+        changes.append(note(V.path_str(p), None, value, 'document_number_crop_reread_after_tax_id' if V.path_str(p) in cleared
+                            else 'document_number_crop_reread_empty', 'vlm_candidate+rule'))
         holder = p[:-1]
         node = V.get(rec, holder) if holder else rec
         for k in [k for k in node if isinstance(k, str) and TAXNO_KEY.search(k)]:

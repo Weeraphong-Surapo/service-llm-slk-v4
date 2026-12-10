@@ -175,7 +175,7 @@ def test_verify_crop_restores_thai_prefix_and_clipped_letter():
     verify(rec, pg, ('doc',), read=lambda b, what: ['เลขที่ ต26000013009705'])
     assert rec['document_number'] == 'ต26000013009705'
     rec = {'document_number': None}
-    verify(rec, pg, ('doc',), read=lambda b, what: ['26000013009705'])   # no prefix letter read: unchanged
+    verify(rec, pg, ('doc',), read=lambda b, what, **k: ['26000013009705'])   # no prefix letter read: unchanged
     assert rec['document_number'] is None
     pg = _vpage([('เลขที่ (No.) V69101032', (1800, 200, 2300, 230), 0.92)])
     rec = {'document_number': 'V69101032'}
