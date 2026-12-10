@@ -15,6 +15,7 @@ The VLM reads the page image and writes the JSON; PaddleOCR reads the same page 
 
 Everything else stays as the VLM read it. Each change is recorded with source 'ocr+rule'.
 """
+import os
 import re
 from decimal import Decimal
 
@@ -504,6 +505,8 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
     if 'tax' in enabled_rules:
         fix_tax_ids(rec, page, rows, changes)
         fix_sides_by_buyer_box(rec, page, rows, changes)
+        fix_same_id_both_parties(rec, page, rows, changes)
+        fix_ar_code(rec, changes, page, rows)
         if read:
             crop_tax_ids(rec, page, rows, changes, read)
     if 'doc' in enabled_rules:
@@ -516,3 +519,98 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
     if 'amount' in enabled_rules:
         fix_amounts(rec, page, rows, changes)
     return changes
+
+
+HIDDEN_SELLER = '_seller_tax_id'
+HIDDEN_HINT = ('\n\n(คำสั่งระบบ) ' + HIDDEN_SELLER + ' คือเลขประจำตัวผู้เสียภาษี 13 หลักของผู้ขาย/ผู้ออกเอกสาร ซึ่งพิมพ์คู่กับชื่อหรือที่อยู่ผู้ขาย'
+               'บนหัวกระดาษ หรืออยู่ใต้ชื่อเอกสาร «ใบกำกับภาษี» นอกกรอบลูกค้า เลขของผู้ซื้ออยู่ในกรอบลูกค้า (นามผู้ซื้อ / ลูกค้า / '
+               'ได้รับเงินจาก / SOLD TO) บางแบบพิมพ์ไว้บรรทัดบนสุดของกรอบ บางแบบบรรทัดล่างสุด ห้ามใช้เลขผู้ขายในช่องของผู้ซื้อ '
+               'และ ' + HIDDEN_SELLER + ' ต้องต่างจากเลขของผู้ซื้อ')
+
+
+def add_hidden_seller(task, schema):
+    """When the caller's schema has a buyer tax-id field but no seller one, add a hidden seller key next to it.
+    Naming the seller's id separately stops the VLM from putting it in the buyer field, and gives the OCR rules
+    the other party's id. Returns (task, schema, holder path or None); strip_hidden removes the key again."""
+    def walk(node, path):
+        props = node.get('properties') if node.get('type') == 'object' else None
+        if not props:
+            return None
+        keys = list(props)
+        if any(V.TAXID_KEY.search(k) and V.BUYER_KEY.search(k) for k in keys) and not any(V.TAXID_KEY.search(k) and V.SELLER_KEY.search(k) for k in keys):
+            return path
+        for k in keys:
+            if props[k].get('type') == 'object':
+                found = walk(props[k], path + (k,))
+                if found is not None:
+                    return found
+        return None
+    holder = walk(schema, ())
+    if holder is None or os.getenv('V2_HIDDEN_SELLER', '1') == '0':
+        return task, schema, None
+    import copy
+    new = copy.deepcopy(schema)
+    node = new
+    for k in holder:
+        node = node['properties'][k]
+    node['properties'][HIDDEN_SELLER] = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
+    node['required'] = list(node['properties'])
+    # The hint goes first: callers often end their task with the rules that must win, and those stay last.
+    return HIDDEN_HINT.strip() + '\n\n' + task, new, holder
+
+
+def strip_hidden(rec, holder):
+    if holder is None or not isinstance(rec, dict):
+        return
+    node = rec
+    for k in holder:
+        node = node.get(k) if isinstance(node, dict) else None
+    if isinstance(node, dict):
+        node.pop(HIDDEN_SELLER, None)
+
+
+def fix_ar_code(rec, changes, page=None, rows=None):
+    """An AR/customer code holding the seller's tax id, while the buyer's valid id is known, is the buyer's id.
+    The seller's id is the record's seller value, or else the one other valid id printed on the page."""
+    paths = _party_paths(rec)
+    if 'buyer' not in paths:
+        return
+    b = V.tax_id_digits(V.get(rec, paths['buyer']))
+    s = V.tax_id_digits(V.get(rec, paths['seller'])) if 'seller' in paths else None
+    if not s and page is not None and b:
+        others = [d for d, _, k in ocr_tax_ids(page, rows) if d != b and k != 'repaired']
+        s = others[0] if len(others) == 1 else None
+    if not s or not b or s == b:
+        return
+    for p, v in list(V.header_paths(rec)):
+        if AR_KEY.search(str(p[-1])) and isinstance(v, str) and V.tax_id_digits(v) == s:
+            V.put(rec, p, b)
+            changes.append(note(V.path_str(p), v, b, 'customer_code_was_seller_tax_id', 'ocr+rule'))
+
+
+def fix_same_id_both_parties(rec, page, rows, changes):
+    """The VLM gave one id to both seller and buyer. With exactly one other valid id on the page, that one is
+    the buyer's when the layout says so: it is on the half of the page with the customer labels, or the shared
+    id is printed above the first customer label and the other id below it."""
+    paths = _party_paths(rec)
+    if 'seller' not in paths or 'buyer' not in paths:
+        return
+    x = V.tax_id_digits(V.get(rec, paths['seller']))
+    if not x or V.tax_id_digits(V.get(rec, paths['buyer'])) != x:
+        return
+    ids = [(d, b) for d, b, k in ocr_tax_ids(page, rows) if k != 'repaired']
+    bx = next((b for d, b in ids if d == x), None)
+    others = [(d, b) for d, b in ids if d != x]
+    if bx is None or len(others) != 1:
+        return
+    y, by = others[0]
+    labels = [b for b in page.blocks if BUYER_BOX.search(b.text) and not RUN12.search(b.text)]
+    if not labels:
+        return
+    half = lambda b: (b.bbox[0] + b.bbox[2]) / 2 > page.width / 2
+    sides = {half(b) for b in labels}
+    first = min(b.bbox[1] for b in labels)
+    ok = (len(sides) == 1 and half(by) in sides and half(bx) not in sides) or (bx.bbox[3] <= first and by.bbox[1] >= first)
+    if ok:
+        old = V.get(rec, paths['buyer']); V.put(rec, paths['buyer'], y)
+        changes.append(note(V.path_str(paths['buyer']), old, y, 'buyer_tax_id_was_the_seller_id', 'ocr+rule'))

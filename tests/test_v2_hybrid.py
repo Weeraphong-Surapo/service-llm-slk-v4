@@ -154,3 +154,26 @@ def test_account_number_in_a_row_is_not_checked_as_tax_id():
     from app.v2_hybrid import _party_ids
     rec = {'seller': {'tax_id': '0105550090936'}, 'transactions': [{'description': '014-0663036995', 'amount': 1.0}], 'ref': '0105550090937'}
     assert set(_party_ids(rec)) == {('seller', 'tax_id'), ('ref',)}
+
+
+def test_hidden_seller_key_is_asked_used_and_removed(monkeypatch):
+    monkeypatch.setenv('V2_PIPELINE', 'vlm'); monkeypatch.setenv('V2_OCR_VERIFY', '1'); monkeypatch.setenv('V2_VERIFY_CROPS', '0')
+    lines = [('เลขประจำตัวผู้เสียภาษีอากร 0105550090936', (40, 150, 800, 180), 0.99), ('เลขที่ IV690230', (1500, 150, 1900, 180), 0.99),
+             ('นามผู้ซื้อ บริษัท สยามฟู้ดส์', (40, 200, 700, 230), 0.99), ('เลขประจำตัวผู้เสียภาษีอากร 0745539002982', (40, 330, 800, 360), 0.99)]
+    monkeypatch.setattr(O, 'provider', lambda name=None: FakeOCR(lines))
+    prompt = ('อ่านใบขาย โครงสร้าง JSON ที่ต้องการ: {"document":{"doc_no":string|null,"tax_no":string|null,'
+              '"buyer_tax_id":string|null,"ar_code":string|null}}')
+    seen = {}
+    import app.v2_shaped_extract as S
+    def vlm(raw, task, schema, *a, **k):
+        seen['task'], seen['keys'] = task, list(schema['properties']['document']['properties'])
+        return {'result': {'document': {'doc_no': 'IV690230', 'tax_no': 'IV690230', 'buyer_tax_id': '0105550090936',
+                                        'ar_code': '0105550090936', '_seller_tax_id': '0105550090936'}}, 'description_audit': []}
+    monkeypatch.setattr(S, 'extract_shaped', vlm)
+    v2_metrics.begin()
+    out = v.run_extract(png(), {'prompt': prompt, 'speed': 'fast', 'include_evidence': True})
+    d = out['result']['document']
+    assert '_seller_tax_id' in seen['keys'] and '_seller_tax_id' in seen['task']
+    assert set(d) == {'doc_no', 'tax_no', 'buyer_tax_id', 'ar_code'}          # the caller's schema, unchanged
+    assert d['buyer_tax_id'] == '0745539002982' and d['ar_code'] == '0745539002982'
+    assert all('_seller' not in c['field'] for p in out['corrections'] for c in p['changes'])

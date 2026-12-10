@@ -320,3 +320,22 @@ def test_tax_number_sync_with_glued_label_and_with_a_proven_document_number():
     assert rec['document']['tax_no'] == 'TV690231'                 # nothing proves the I
     verify(rec, pg, ('doc',), prior=[{'field': 'doc_no', 'from': 'TV690231', 'to': 'IV690231', 'reason': 'document_number_t_to_i_reread_from_crop'}])
     assert rec['document']['tax_no'] == 'IV690231'
+
+
+def test_same_id_for_both_parties_resolved_by_customer_label_position():
+    from app.v2_verify import verify
+    pg = _vpage([('เลขประจำตัวผู้เสียภาษีอากร 0105550090936', (40, 150, 800, 180), 0.99),
+                 ('นามผู้ซื้อ คุณณัฐชยาน์ พวงคำ', (40, 200, 700, 230), 0.99),
+                 ('เลขประจำตัวผู้เสียภาษีอากร 3 1018 00812 46 2', (40, 330, 800, 360), 0.99)])
+    pg.width = 2000
+    rec = {'document': {'buyer_tax_id': '0105550090936', 'ar_code': '0105550090936', '_seller_tax_id': '0105550090936'}}
+    verify(rec, pg, ('tax',))
+    assert rec['document']['buyer_tax_id'] == '3101800812462' and rec['document']['ar_code'] == '3101800812462'
+
+
+def test_ar_code_seller_id_fixed_from_ocr_without_a_seller_field():
+    from app.v2_verify import verify
+    page_ = _ds_page(); page_.width = 2550
+    rec = {'document': {'buyer_tax_id': '0125567010086', 'ar_code': '0105557047106'}}
+    verify(rec, page_, ('tax',))
+    assert rec['document']['ar_code'] == '0125567010086'

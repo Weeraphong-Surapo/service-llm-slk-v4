@@ -547,8 +547,9 @@ def verified_extract(raw,shape,evidence,speed):
     from app.v2_shaped_extract import extract_shaped
     from app import v2_metrics
     from app.v2_ocr import read_pages, provider
-    from app.v2_verify import verify
+    from app.v2_verify import verify, add_hidden_seller, strip_hidden, HIDDEN_SELLER
     m=v2_metrics.current();m.pipeline='vlm+ocr';m.ocr_engine=provider().name
+    task,schema,hidden=add_hidden_seller(*shape);shape=(task,schema)
     pages=[];failed=[]
     def run_ocr():
         t=time.monotonic()
@@ -579,6 +580,10 @@ def verified_extract(raw,shape,evidence,speed):
             existing=next((c for c in corrections if c['page']==n),None)
             if existing:existing['changes'].extend(changes)
             else:corrections.append({'page':n,'changes':changes})
+    for rec in recs:strip_hidden(rec,hidden)
+    if hidden:
+        corrections=[{'page':c['page'],'changes':[x for x in c['changes'] if HIDDEN_SELLER not in str(x.get('field'))]} for c in corrections]
+        corrections=[c for c in corrections if c['changes']]
     if not evidence:return result
     env['corrections']=sorted(corrections,key=lambda c:c['page'])
     env['ocr_verify']={'pages':len(pages),'unavailable':failed or None}
