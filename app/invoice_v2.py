@@ -395,7 +395,13 @@ async def lifespan(api):
         try:history=History(os.getenv('V2_HISTORY_DB') or str(Path(path).with_name('history.sqlite')),
                             os.getenv('V2_VERSION'),os.getenv('V2_STRUCTURER','qwen3-vl:8b-instruct'))
         except Exception:logging.getLogger(__name__).exception('History store unavailable; OCR continues without it')
-    queue=Queue(path,gate,run_extract,'/api/v2/extract/',history) if path else None
+    uploads=None
+    if path and os.getenv('V2_UPLOAD_STORE','1')!='0':
+        from app.v2_uploads import Uploads
+        try:uploads=Uploads(os.getenv('V2_UPLOAD_DIR') or str(Path(path).with_name('uploads')),int(os.getenv('V2_UPLOAD_RETENTION_DAYS','0') or 0))
+        except Exception:logging.getLogger(__name__).exception('Upload storage unavailable; OCR continues without it')
+    queue=Queue(path,gate,run_extract,'/api/v2/extract/',history,uploads) if path else None
+    api.state.uploads=uploads
     if os.getenv('V2_PIPELINE','vlm') in ('hybrid','auto') or os.getenv('V2_OCR_VERIFY','0')=='1':
         from app.v2_ocr import warm
         threading.Thread(target=warm,daemon=True,name='ocr-warmup').start()
@@ -669,3 +675,33 @@ def admin_history_job(job_id:str,_:Admin):
 @app.get('/api/v2/admin/summary/daily',summary='Daily totals: jobs, pages, error rate, seconds per page, sum-check pass rate (admin)')
 def admin_daily(_:Admin,date_from:Day=None,date_to:Day=None):
     return history_service().daily(date_from,date_to)
+
+
+# ---- admin: stored uploads (one folder per day) ---------------------------------------
+def uploads_service():
+    u=getattr(app.state,'uploads',None)
+    if u is None:raise HTTPException(503,'upload_storage_unavailable')
+    return u
+
+
+@app.get('/api/v2/admin/files',summary='Stored uploads: days with counts, or the files of one day (admin)')
+def admin_files(_:Admin,date:Day=None,
+                status:Annotated[Literal['queued','running','completed','failed','cancelled']|None,Query()]=None):
+    u=uploads_service()
+    return u.list(date,status) if date else {'days':u.days()}
+
+
+@app.get('/api/v2/admin/files/{job_id}',summary='Download the stored upload of a job (admin)')
+def admin_file(job_id:str,_:Admin):
+    from fastapi.responses import FileResponse
+    path,meta=uploads_service().file(job_id)
+    if path is None:raise HTTPException(404,'file_not_found')
+    name=re.sub(r'[^\w.\-ก-๙]+','_',meta.get('original_file_name') or path.name)[:120] or path.name
+    return FileResponse(path,filename=name,headers={'Cache-Control':'no-store'})
+
+
+@app.get('/api/v2/admin/files/{job_id}/meta',summary='Prompt, options, status, error and result of a stored upload (admin)')
+def admin_file_meta(job_id:str,_:Admin):
+    m=uploads_service().meta(job_id)
+    if m is None:raise HTTPException(404,'file_not_found')
+    return m

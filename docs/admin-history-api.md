@@ -85,3 +85,39 @@ curl 'http://qutlbatsxg1xrxdmvhads3dc.161.82.236.14.sslip.io/api/v2/admin/histor
 - เวลาที่เก็บเป็น epoch (UTC) ส่วน field `*_iso` และการแบ่งวันใช้เวลาไทย
 - ถ้าบันทึกประวัติไม่สำเร็จ OCR ยังทำงานต่อตามปกติ และระบบเขียน error ลง log ของ container
 - ประวัติเริ่มนับตั้งแต่วันที่ deploy ฟีเจอร์นี้
+
+---
+
+## ไฟล์ที่ผู้ใช้อัปโหลด (เก็บแยกตามวัน)
+
+ระบบเก็บไฟล์ทุกไฟล์ที่ส่งเข้า `POST /api/v2/extract` ไว้ (ยกเว้นไฟล์ที่ถูกปฏิเสธก่อนเข้าคิว) เพื่อนำเอกสารที่มีปัญหามาทดสอบซ้ำ
+แยกโฟลเดอร์ตามวัน (เวลาไทย) พร้อมไฟล์ `.json` ที่มีชื่อไฟล์เดิม prompt ตัวเลือก สถานะ error และผลลัพธ์
+
+```
+/var/lib/invoice-queue/uploads/            (บน host: /var/lib/docker/volumes/qq93e4cihciq9yfh9lowigaa_invoice-queue/_data/uploads/)
+  2026-12-10/
+    <job_id>.pdf
+    <job_id>.json
+```
+
+| Endpoint | ใช้ทำอะไร |
+|---|---|
+| `GET /api/v2/admin/files` | รายการวันที่มีไฟล์ จำนวนไฟล์ และขนาดรวม |
+| `GET /api/v2/admin/files?date=2026-12-10&status=failed` | ไฟล์ของวันนั้น (กรองสถานะได้: queued, running, completed, failed, cancelled) |
+| `GET /api/v2/admin/files/{job_id}` | ดาวน์โหลดไฟล์ต้นฉบับ (ชื่อไฟล์เดิม) |
+| `GET /api/v2/admin/files/{job_id}/meta` | prompt, ตัวเลือก, สถานะ, error และผลลัพธ์ของงานนั้น |
+
+ทุกเส้นต้องใช้ admin key (`X-API-Key` ที่อยู่ใน `V2_ADMIN_KEYS`)
+
+```bash
+curl -H "X-API-Key: $ADMIN_KEY" "$BASE_URL/api/v2/admin/files?date=2026-12-10&status=failed"
+curl -H "X-API-Key: $ADMIN_KEY" -OJ "$BASE_URL/api/v2/admin/files/<job_id>"
+```
+
+| Env | ค่าเริ่มต้น | ความหมาย |
+|---|---|---|
+| `V2_UPLOAD_STORE` | `1` | `0` = ไม่เก็บไฟล์ |
+| `V2_UPLOAD_DIR` | `<โฟลเดอร์คิว>/uploads` | ที่เก็บ |
+| `V2_UPLOAD_RETENTION_DAYS` | `0` | เก็บกี่วัน (`0` = เก็บตลอด) |
+
+ไฟล์เหล่านี้เป็นเอกสารของลูกค้า สิทธิ์ไฟล์เป็น 0600 (อ่านได้เฉพาะ service) ปริมาณช่วงที่ผ่านมาประมาณ 70–370 MB ต่อวัน

@@ -41,6 +41,10 @@ services:
       V2_OCR_DPI: ${V2_OCR_DPI:-300}
       V2_OCR_CONFIDENCE_THRESHOLD: ${V2_OCR_CONFIDENCE_THRESHOLD:-0.85}
       V2_OCR_PAGE_MIN_CONFIDENCE: ${V2_OCR_PAGE_MIN_CONFIDENCE:-0.80}
+      # Keep every uploaded file in uploads/<YYYY-MM-DD>/ for re-testing (admin API /api/v2/admin/files). 0 = off.
+      V2_UPLOAD_STORE: ${V2_UPLOAD_STORE:-1}
+      # Days to keep stored uploads; 0 = forever.
+      V2_UPLOAD_RETENTION_DAYS: ${V2_UPLOAD_RETENTION_DAYS:-0}
     volumes:
       - invoice-queue:/var/lib/invoice-queue
     networks:

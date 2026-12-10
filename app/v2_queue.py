@@ -23,10 +23,11 @@ LOG = logging.getLogger(__name__)
 
 
 class Queue:
-    def __init__(self, path, gpu_gate, process, status_prefix='/api/v2/extract/', history=None):
+    def __init__(self, path, gpu_gate, process, status_prefix='/api/v2/extract/', history=None, uploads=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.gate, self.process, self.prefix, self.history = gpu_gate, process, status_prefix, history
+        self.uploads = uploads
         self.stop, self.wake = threading.Event(), threading.Event()
         self.io = threading.BoundedSemaphore(4)
         with self.db() as c:
@@ -54,9 +55,12 @@ class Queue:
         self.stop.set(); self.wake.set(); self.thread.join(timeout=3)
 
     def _hist(self,event,*args):
-        if self.history is None:return
-        try:getattr(self.history,event)(*args)
-        except Exception:LOG.exception('History hook %s failed',event)
+        # History and upload storage are best effort: their failures never fail a job.
+        for sink in (self.history,self.uploads):
+            fn=getattr(sink,event,None) if sink is not None else None
+            if fn is None:continue
+            try:fn(*args)
+            except Exception:LOG.exception('Queue hook %s failed',event)
 
     def submit(self,file,client,params):
         try:return self._submit(file,client,params)
