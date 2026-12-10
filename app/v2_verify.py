@@ -579,7 +579,7 @@ def fix_ar_code(rec, changes, page=None, rows=None):
         return
     b = V.tax_id_digits(V.get(rec, paths['buyer']))
     s = V.tax_id_digits(V.get(rec, paths['seller'])) if 'seller' in paths else None
-    if not s and page is not None and b:
+    if (not s or s == b) and page is not None and b:
         others = [d for d, _, k in ocr_tax_ids(page, rows) if d != b and k != 'repaired']
         s = others[0] if len(others) == 1 else None
     if not s or not b or s == b:

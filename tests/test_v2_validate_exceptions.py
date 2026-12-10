@@ -354,3 +354,11 @@ def test_cleared_document_number_is_reread_from_the_header_and_tax_no_follows():
     rec = {'document': {'doc_no': '0125567010086', 'tax_no': None}}
     verify(rec, page_, ('doc',), read=lambda b, w, bbox=None, schema=None: {'book_no': '17', 'number': '0-99'} if schema else [], task='เล่มที่')
     assert rec['document']['doc_no'] is None                       # 0-99 is not printed on the page: not accepted
+
+
+def test_ar_code_fixed_when_the_seller_field_repeats_the_buyer_id():
+    from app.v2_verify import verify
+    page_ = _ds_page(); page_.width = 2550
+    rec = {'document': {'buyer_tax_id': '0125567010086', 'ar_code': '0105557047106', '_seller_tax_id': '0125567010086'}}
+    verify(rec, page_, ('tax',))
+    assert rec['document']['ar_code'] == '0125567010086'
