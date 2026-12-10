@@ -229,3 +229,24 @@ def test_repaired_id_never_fills_a_party_on_its_own():
     rec = {'seller': {'tax_id': None}, 'buyer': {'tax_id': None}}
     verify(rec, pg, ('tax',))
     assert rec == {'seller': {'tax_id': None}, 'buyer': {'tax_id': None}}
+
+
+def test_number_fields_holding_a_tax_id_are_fixed_from_the_sibling_or_cleared():
+    from app.v2_verify import verify
+    lines = [('17', (2239, 320, 2290, 350), 0.99), ('0-36', (2219, 404, 2300, 434), 0.99),
+             ('เลขประจำตัวผู้เสียภาษี', (216, 657, 600, 690), 0.99), ('0125567010086', (644, 656, 900, 690), 0.99),
+             ('ได้รับเงินจาก', (230, 740, 420, 770), 0.99), ('0105557047106', (2129, 730, 2400, 760), 0.99)]
+    pg = _vpage(lines)
+    rec = {'document': {'doc_no': '17/0-36', 'tax_no': '0125567010086', 'buyer_tax_id': '0125567010086'}}
+    ch = verify(rec, pg, ('doc',))
+    assert rec['document'] == {'doc_no': '17/0-36', 'tax_no': '17/0-36', 'buyer_tax_id': '0125567010086'}
+    assert ch[0]['reason'] == 'number_field_was_tax_id_used_doc_no' and ch[0]['from'] == '0125567010086'
+    rec = {'document': {'doc_no': '0125567010086', 'tax_no': '0105557047106'}}
+    verify(rec, pg, ('doc',))
+    assert rec['document'] == {'doc_no': None, 'tax_no': None}       # no number to use: empty, not a tax id
+    rec = {'document_number': '0105557047106'}
+    verify(rec, pg, ('doc',))
+    assert rec['document_number'] is None
+    rec = {'document': {'doc_no': '17/0-99', 'tax_no': '0125567010086'}}   # sibling not on the page: not copied
+    verify(rec, pg, ('doc',))
+    assert rec['document']['tax_no'] is None

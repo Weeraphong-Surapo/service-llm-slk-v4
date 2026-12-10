@@ -203,6 +203,39 @@ def _merge_i(vlm, ocr):
     return None if merged == vlm else merged
 
 
+TAXNO_KEY = re.compile(r'^(tax_?(no|number)|tax_?invoice_?(no|number)|เลขที่ใบกำกับ(ภาษี)?)$', re.I)
+
+
+def _on_page(code, page):
+    """Every part of a composed code ("17/0-36" = book 17, number 0-36) is printed on the page."""
+    text = ''.join(V.compact_id(b.text) for b in page.blocks)
+    parts = [V.compact_id(p) for p in re.split(r'[/\s]+', code) if p.strip()]
+    return bool(parts) and all(p and p in text for p in parts)
+
+
+def fix_number_is_tax_id(rec, page, rows, changes):
+    """A document-number or tax-invoice-number field holding a party's tax id is certainly wrong: a document is
+    never numbered with a 13-digit id printed on it. Use a sibling number field of the same record whose value
+    is a code printed on the page (a single-number receipt/tax invoice uses one number for both); otherwise
+    leave the field empty instead of keeping the tax id."""
+    known = {d for d, _, _ in ocr_tax_ids(page, rows)}
+    known |= {V.tax_id_digits(v) for p, v in V.header_paths(rec) if V.TAXID_KEY.search(str(p[-1]))} - {None}
+    for h in [()] + [(k,) for k, v in rec.items() if isinstance(v, dict)]:
+        node = V.get(rec, h) if h else rec
+        keys = [k for k in node if isinstance(k, str) and (V.DOCNO_KEY.search(k) or TAXNO_KEY.search(k))]
+        bad = [k for k in keys if isinstance(node[k], str) and V.tax_id_digits(node[k]) in known]
+        if not bad:
+            continue
+        good = [k for k in keys if k not in bad and isinstance(node[k], str) and node[k].strip()
+                and not V.tax_id_digits(node[k]) and _on_page(node[k], page)]
+        good.sort(key=lambda k: 0 if V.DOCNO_KEY.search(k) else 1)
+        for k in bad:
+            old = node[k]; new = node[good[0]] if good else None
+            node[k] = new
+            changes.append(note(V.path_str(h + (k,)), old, new,
+                                'number_field_was_tax_id_used_' + good[0] if good else 'number_field_was_tax_id', 'ocr+rule'))
+
+
 def _prefix_letter_swap(a, b):
     """True when a and b differ only in one I/T/J/1/l character before the first digit run."""
     if len(a) != len(b):
@@ -380,6 +413,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None):
         if read:
             crop_tax_ids(rec, page, rows, changes, read)
     if 'doc' in enabled_rules:
+        fix_number_is_tax_id(rec, page, rows, changes)
         fix_document_number(rec, page, rows, changes)
         if read:
             crop_document_number(rec, page, rows, changes, read)
