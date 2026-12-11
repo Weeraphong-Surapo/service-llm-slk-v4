@@ -300,6 +300,10 @@ def fix_number_is_tax_id(rec, page, rows, changes):
     for h in [()] + [(k,) for k, v in rec.items() if isinstance(v, dict)]:
         node = V.get(rec, h) if h else rec
         keys = [k for k in node if isinstance(k, str) and (V.DOCNO_KEY.search(k) or TAXNO_KEY.search(k))]
+        # Without a document-number field beside it, "TaxNo" is the party's taxpayer id (vendor/customer
+        # master records), not a tax-invoice number: a tax id there is the expected value.
+        if not any(V.DOCNO_KEY.search(k) for k in keys):
+            continue
         bad = [k for k in keys if isinstance(node[k], str) and (V.tax_id_digits(node[k]) in known or _near_tax_id(node[k], known))]
         if not bad:
             continue

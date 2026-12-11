@@ -93,3 +93,14 @@ def test_long_document_number_far_from_any_tax_id_is_kept():
     rec = {'document_number': '202610000123', 'seller': {'tax_id': '0105557047106'}}
     verify(rec, _ds_page(), ('doc',))
     assert rec['document_number'] == '202610000123'
+
+
+def test_taxno_in_a_master_record_is_the_tax_id_and_is_kept():
+    pg = _ds_page()
+    rec = {'document': {'Code': '0105557047106', 'Name1': 'บริษัท ดีเอส ไทย พาณิชย์ จำกัด', 'TaxNo': '0105557047106'}}
+    verify(rec, pg, ('doc',))
+    assert rec['document']['TaxNo'] == '0105557047106'
+    # Beside a document number, tax_no is the tax-invoice number and a tax id there is still cleared.
+    rec = {'document': {'doc_no': '17/0-37', 'tax_no': '0105557047106'}}
+    verify(rec, pg, ('doc',))
+    assert rec['document']['tax_no'] == '17/0-37'
