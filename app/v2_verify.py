@@ -596,6 +596,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
     rows = group_rows(page.blocks)
     changes = []
     if 'tax' in enabled_rules:
+        fix_tax_id_copied_from_task(rec, page, rows, changes, task)
         fix_tax_ids(rec, page, rows, changes)
         fix_sides_by_buyer_box(rec, page, rows, changes)
         fix_same_id_both_parties(rec, page, rows, changes)
@@ -1179,3 +1180,22 @@ def fix_odd_year(rec, page, rows, changes, read):
             if node[k] == v:  # the same misread copied into other dates (due date, tax date)
                 node[k] = new
                 changes.append(note(V.path_str(holder + (k,)), v, new, reason, 'ocr+rule' if reason.endswith('ocr') else 'vlm_candidate+rule'))
+
+
+def fix_tax_id_copied_from_task(rec, page, rows, changes, task=''):
+    """A party tax ID that is not printed on the page but is written in the task (a customer list example) was
+    copied from the prompt. It takes the one valid tax ID on the page that no other party uses (else it is kept)."""
+    if not task:
+        return
+    printed = {d for d, _, _ in ocr_tax_ids(page, rows)} | {d for d, _ in digit_runs(page)}
+    paths = [(p, v) for p, v in V.header_paths(rec) if V.TAXID_KEY.search(str(p[-1])) and isinstance(v, str)]
+    used = {re.sub(r'\D', '', v) for _, v in paths}
+    for p, v in paths:
+        d = re.sub(r'\D', '', v)
+        if len(d) != 13 or d in printed or d not in re.sub(r'[^\d\n ]', ' ', task).split():
+            continue
+        free = [x for x, _, _ in ocr_tax_ids(page, rows) if x not in used]
+        if len(free) != 1:
+            continue  # OCR may have missed the printed id: keep the value
+        V.put(rec, p, free[0]); used.add(free[0])
+        changes.append(note(V.path_str(p), v, free[0], 'tax_id_copied_from_task_replaced_by_ocr', 'ocr+rule'))

@@ -258,3 +258,18 @@ def test_odd_year_fixed_only_from_page_evidence():
     assert rec['document']['doc_date'] == '08/10/2589'
     rec = {'document': {'doc_date': f'08/10/{be}'}}
     fix_odd_year(rec, pg, [], [], lambda b, w, bbox=None: 1 / 0)                   # plausible: never re-read
+
+
+def test_tax_id_copied_from_task_list_is_replaced_by_the_printed_one():
+    from test_v2_validate_exceptions import _vpage
+    from app.v2_verify import fix_tax_id_copied_from_task
+    task = 'ลูกค้าประจำ เช่น บริษัท พงษ์จิตต์ จำกัด (0105516001101)'
+    pg = _vpage([('0105535055271', (1640, 416, 1914, 477), 1.0)])
+    rec = {'document': {'buyer_tax_id': '0105516001101'}}
+    ch = []; fix_tax_id_copied_from_task(rec, pg, [], ch, task)
+    assert rec['document']['buyer_tax_id'] == '0105535055271'
+    rec = {'document': {'buyer_tax_id': '0105535055271'}}   # printed: kept
+    fix_tax_id_copied_from_task(rec, pg, [], [], task); assert rec['document']['buyer_tax_id'] == '0105535055271'
+    pg2 = _vpage([('0105516001101', (1640, 416, 1914, 477), 1.0)])
+    rec = {'document': {'buyer_tax_id': '0105516001101'}}   # really this customer
+    fix_tax_id_copied_from_task(rec, pg2, [], [], task); assert rec['document']['buyer_tax_id'] == '0105516001101'
