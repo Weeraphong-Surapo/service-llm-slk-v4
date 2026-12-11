@@ -512,6 +512,12 @@ def process_raw(raw,owner_tax_id,prompt,*,generic=False):
 def run_extract(raw,params):
     """Run one queued /api/v2/extract job. params were validated at submission."""
     if not params:raise HTTPException(410,'job_route_removed')
+    if params.get('mode')=='text':
+        from app.v2_text import extract_text
+        from app import v2_metrics
+        m=v2_metrics.current();m.pipeline='text-'+params.get('text_engine','ocr')
+        try:return extract_text(raw,params.get('text_engine','ocr'),params.get('chunk_size',1000),params.get('chunk_overlap',150),chat=chat,metrics=m)
+        except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
     prompt=params['prompt'];speed=params.get('speed','thorough')
     # The full-page reader is a second model; with both on one GPU Ollama swaps
     # them under load and the GPU idles. V2_FORCE_FAST=0 restores per-request speed.
@@ -629,12 +635,18 @@ def queue_service():
 
 
 @app.post('/api/v2/extract',status_code=202,summary='Queue prompt-first OCR; poll GET /api/v2/extract/{job_id}')
-def submit_extract(response:Response,client:Client,file:Annotated[UploadFile,File()],prompt:Annotated[str,Form(min_length=1,max_length=MAX_PROMPT_CHARS)],include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough'):
-    prompt=prompt.strip();params={'prompt':prompt,'include_evidence':include_evidence,'speed':speed}
+def submit_extract(response:Response,client:Client,file:Annotated[UploadFile,File()],prompt:Annotated[str|None,Form(max_length=MAX_PROMPT_CHARS)]=None,include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough',
+                   mode:Annotated[Literal['json','text'],Form(description='json: answer the prompt (default). text: the document text page by page with chunks, for search/RAG; prompt optional')]='json',
+                   text_engine:Annotated[Literal['ocr','vlm'],Form(description='mode=text: ocr = text layer or PaddleOCR (~1 s/page); vlm = vision-model transcription of scanned pages (~20 s/page)')]='ocr',
+                   chunk_size:Annotated[int,Form(ge=0,le=8000,description='mode=text: max characters per chunk; 0 = no chunks')]=1000,
+                   chunk_overlap:Annotated[int,Form(ge=0,le=2000,description='mode=text: overlap between chunks, whole lines')]=150):
+    prompt=(prompt or '').strip();params={'prompt':prompt,'include_evidence':include_evidence,'speed':speed}
+    if mode=='text':params.update(mode='text',text_engine=text_engine,chunk_size=chunk_size,chunk_overlap=min(chunk_overlap,max(0,chunk_size//2)))
     from app.v2_shaped_extract import requested_shape
     try:
-        if not prompt:raise HTTPException(422,'prompt_required')
-        try:requested_shape(prompt)
+        if mode=='json' and not prompt:raise HTTPException(422,'prompt_required')
+        try:
+            if mode=='json':requested_shape(prompt)
         except ValueError as exc:raise HTTPException(422,'invalid_requested_structure') from exc
     except HTTPException as exc:
         h=getattr(app.state,'history',None)

@@ -37,3 +37,23 @@ def test_route_serializes_json_and_rejects_invalid_upload(monkeypatch):
     monkeypatch.setattr(v,'extract',fake)
     r=v.process_raw(b.getvalue(),None,None).model_dump()
     assert r['documents'][0]['review_required'] and len(calls)==1
+
+
+def test_text_mode_needs_no_prompt_and_json_mode_still_does(monkeypatch):
+    import app.invoice_v2 as v
+    from fastapi.testclient import TestClient
+    seen = {}
+
+    class Q:
+        thread = type('T', (), {'is_alive': lambda self: True})()
+
+        def submit(self, file, client, params):
+            seen.update(params); return {'job_id': 'j', 'status_url': '/api/v2/extract/j'}
+    monkeypatch.setenv('V2_API_KEYS', 'k')
+    v.app.state.queue = Q()
+    c = TestClient(v.app)
+    r = c.post('/api/v2/extract', headers={'X-API-Key': 'k'}, files={'file': ('a.pdf', b'%PDF-1.4', 'application/pdf')},
+               data={'mode': 'text', 'chunk_size': '500', 'chunk_overlap': '400'})
+    assert r.status_code == 202 and seen['mode'] == 'text' and seen['text_engine'] == 'ocr' and seen['chunk_overlap'] == 250
+    r = c.post('/api/v2/extract', headers={'X-API-Key': 'k'}, files={'file': ('a.pdf', b'%PDF-1.4', 'application/pdf')})
+    assert r.status_code == 422 and r.json()['detail'] == 'prompt_required'

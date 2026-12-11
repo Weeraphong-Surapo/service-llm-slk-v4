@@ -11,7 +11,7 @@ API สำหรับอ่านข้อมูลจากเอกสาร 
 2. [การยืนยันตัวตน (API Key)](#2-การยืนยันตัวตน-api-key)
 3. [Endpoints](#3-endpoints)
 4. [การเขียน prompt](#4-การเขียน-prompt)
-5. [รูปแบบผลลัพธ์](#5-รูปแบบผลลัพธ์)
+5. [รูปแบบผลลัพธ์](#5-รูปแบบผลลัพธ์) (รวม [mode=text สำหรับ RAG](#53-แบบ-c-modetext-ข้อความทั้งเอกสาร-สำหรับ-rag))
 6. [ตัวอย่างโค้ด](#6-ตัวอย่างโค้ด)
 7. [Error codes](#7-error-codes)
 8. [ข้อจำกัดของระบบ](#8-ข้อจำกัดของระบบ)
@@ -74,7 +74,11 @@ http://qutlbatsxg1xrxdmvhads3dc.161.82.236.14.sslip.io
 | Field | Type | บังคับ | ค่าเริ่มต้น | คำอธิบาย |
 |---|---|---|---|---|
 | `file` | file | ✓ | | PDF, PNG หรือ JPEG ขนาดไม่เกิน 25 MB และ PDF ไม่เกิน 20 หน้า |
-| `prompt` | string | ✓ | | คำสั่งว่าต้องการอ่านอะไร ยาว 1–12000 ตัวอักษร |
+| `prompt` | string | ✓ (ยกเว้น `mode=text`) | | คำสั่งว่าต้องการอ่านอะไร ยาว 1–12000 ตัวอักษร |
+| `mode` | `json` / `text` | | `json` | `json` อ่านตาม prompt (เดิม), `text` ดึงข้อความทั้งเอกสารทีละหน้าพร้อมแบ่ง chunk สำหรับค้นหา/RAG (เช่น Qdrant) ดู [5.3](#53-แบบ-c-modetext-ข้อความทั้งเอกสาร-สำหรับ-rag) |
+| `text_engine` | `ocr` / `vlm` | | `ocr` | ใช้กับ `mode=text`: `ocr` ใช้ข้อความในไฟล์ PDF ถ้ามี ไม่งั้นใช้ OCR (~1 วินาที/หน้า), `vlm` ให้ AI ถอดข้อความจากภาพสแกน (~15–40 วินาที/หน้า) |
+| `chunk_size` | integer 0–8000 | | `1000` | ใช้กับ `mode=text`: จำนวนตัวอักษรสูงสุดต่อ chunk, `0` = ไม่แบ่ง chunk |
+| `chunk_overlap` | integer 0–2000 | | `150` | ใช้กับ `mode=text`: ส่วนที่ซ้อนกันระหว่าง chunk (นับเป็นบรรทัดเต็ม ไม่เกินครึ่งของ `chunk_size`) |
 | `include_evidence` | boolean | | `false` | แนบข้อมูลตรวจสอบที่มาของผล (ดู [5.2](#52-แบบ-b-ระบุโครงสร้าง-json)) |
 | `speed` | `thorough` / `fast` / `adaptive` | | `thorough` | **ตอนนี้ server ทำงานแบบ `fast` เสมอ ไม่ว่าส่งค่าใด** (`V2_FORCE_FAST=1` ค่าเริ่มต้น; ตั้ง `0` เพื่อใช้ค่าที่ส่งมา) — `fast` **แนะนำ** เร็วที่สุด อ่านตารางรายการโดยตรงในรอบเดียว, `thorough` อ่านข้อความทั้งหน้าเพิ่มเพื่อตรวจตารางรายการที่มีเลขลำดับและหัวตาราง QUANTITY/UNIT PRICE/AMOUNT (ช้ากว่า 2-3 เท่า), `adaptive` ให้ระบบเลือกวิธีเองทีละหน้า เหมาะกับการขอแค่ยอดรวมหรือเลขที่ |
 
@@ -261,6 +265,72 @@ curl -X POST "$BASE_URL/api/v2/extract/e9d4f62294cc4bb096e395ddbefa2ef3/cancel" 
 
 ---
 
+### 5.3 แบบ C: mode=text (ข้อความทั้งเอกสาร สำหรับ RAG)
+
+ใช้เมื่อต้องการข้อความทั้งเอกสารไปทำ embedding / ค้นหา เช่นเก็บใน Qdrant ไม่ต้องส่ง prompt
+
+```bash
+JOB_ID=$(curl -s -X POST "$BASE_URL/api/v2/extract" \
+  -H "X-API-Key: $API_KEY" \
+  -F "file=@document.pdf" \
+  -F "mode=text" \
+  -F "chunk_size=1000" -F "chunk_overlap=150" | jq -r .job_id)
+# ดึงผลเหมือนโหมดปกติ: GET /api/v2/extract/$JOB_ID
+```
+
+ผลลัพธ์ (`result`):
+
+```json
+{
+  "mode": "text",
+  "engine": "ocr",
+  "pages": [
+    {"page": 1, "source": "paddleocr", "confidence": 0.94,
+     "text": "บริษัท ดีเอส ไทย พาณิชย์ จำกัด    17\n424 ถนน ลาดหญ้า ..."}
+  ],
+  "text": "ข้อความทุกหน้าต่อกัน คั่นหน้าด้วยบรรทัดว่าง",
+  "chunks": [
+    {"index": 0, "id": "3f0c9a1d2b7e4c11", "page": 1, "start": 0, "end": 721,
+     "text": "บริษัท ดีเอส ไทย พาณิชย์ จำกัด    17\n..."}
+  ],
+  "rotated_pages": null,
+  "chars": 721,
+  "seconds": 0.5
+}
+```
+
+| Field | ความหมาย |
+|---|---|
+| `pages[].source` | `text_layer` = ข้อความในไฟล์ PDF, `paddleocr` = OCR, `vlm` = AI ถอดจากภาพ |
+| `pages[].confidence` | ความมั่นใจเฉลี่ยของ OCR (0–1), `null` เมื่อมาจาก text layer หรือ vlm |
+| `pages[].warnings` | มีเมื่อมีปัญหา เช่น `no_text_detected`, `vlm_failed_used_ocr` (AI อ่านไม่จบ ใช้ OCR แทน) |
+| `chunks[]` | แบ่งตามบรรทัด ไม่ข้ามหน้า แต่ละ chunk มี `page` ไว้อ้างอิงที่มา `start`/`end` คือตำแหน่งใน `pages[].text` ของหน้านั้น |
+| `chunks[].id` | id คงที่จากเนื้อหา (ส่งไฟล์เดิมซ้ำได้ id เดิม) ใช้คู่กับ job_id/ชื่อไฟล์เป็น point id ใน Qdrant ได้ |
+| `rotated_pages` | หน้าที่สแกนตะแคงและระบบหมุนให้ตรงก่อนอ่าน |
+
+ตัวอย่างเก็บลง Qdrant (Python):
+
+```python
+import uuid
+res = poll(job_id)["result"]           # จากตัวอย่าง 6.2
+points = [{
+    "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{file_name}#{c['id']}")),
+    "vector": embed(c["text"]),          # โมเดล embedding ของคุณ
+    "payload": {"text": c["text"], "page": c["page"], "file": file_name, "job_id": job_id},
+} for c in res["chunks"]]
+qdrant.upsert(collection_name="documents", points=points)
+```
+
+เลือก `text_engine`:
+
+| | `ocr` (ค่าเริ่มต้น) | `vlm` |
+|---|---|---|
+| ความเร็ว | ~1 วินาที/หน้า | ~15–40 วินาที/หน้า |
+| ลำดับข้อความ | ตามตำแหน่งบนหน้า ป้ายกับค่าอยู่บรรทัดเดียวกัน | ตามที่ AI เรียง ตารางเป็น Markdown |
+| ข้อควรระวัง | ตัวอักษรไทยเพี้ยนบ้างในสแกนไม่ชัด | อาจเขียนคำที่ไม่ได้พิมพ์ไว้ (เช่นชื่อเขต/ตัวเลขเป็นคำอ่าน) หน้าที่ข้อความแน่นมากอาจอ่านไม่จบ แล้วใช้ OCR แทน |
+
+แนะนำ `ocr` สำหรับเอกสารจำนวนมาก และ PDF ที่สร้างจากโปรแกรม (มี text layer จะได้ข้อความตรงทุกตัว)
+
 ## 6. ตัวอย่างโค้ด
 
 ### 6.1 Bash (curl + jq)
@@ -382,7 +452,8 @@ export async function cancel(jobId) {
 | 413 | `upload_too_large` | ไฟล์ใหญ่เกิน 25 MB | ลดขนาดไฟล์หรือแบ่งไฟล์ |
 | 422 | `invalid_document` | ไฟล์ไม่ใช่ PDF/PNG/JPEG, ไฟล์เสีย, PDF ติดรหัสผ่าน, เกิน 20 หน้า หรือรูปใหญ่เกิน 14 ล้านพิกเซล | ตรวจไฟล์ |
 | 422 | `invalid_requested_structure` | โครงสร้าง JSON ใน prompt เขียนผิด | ดู [4.2](#42-prompt-ที่ระบุโครงสร้าง-json-แนะนำสำหรับเชื่อมกับระบบ) |
-| 422 | (array ของ error) | ไม่ได้ส่ง `file`/`prompt`, prompt ยาวเกิน 12000 ตัวอักษร หรือ `speed` ไม่ถูกต้อง | ตรวจข้อมูลในฟอร์ม |
+| 422 | `prompt_required` | `mode=json` (ค่าเริ่มต้น) แต่ไม่ได้ส่ง prompt | ส่ง prompt หรือใช้ `mode=text` |
+| 422 | (array ของ error) | ไม่ได้ส่ง `file`, prompt ยาวเกิน 12000 ตัวอักษร หรือ `speed`/`mode`/`text_engine`/`chunk_size` ไม่ถูกต้อง | ตรวจข้อมูลในฟอร์ม |
 | 429 | `v2_queue_full` | คิวเต็ม (100 งาน) | รอตามค่า header `Retry-After` (วินาที) แล้วส่งใหม่ |
 | 503 | `v2_queue_unavailable` | ระบบคิวไม่พร้อม | ลองใหม่ภายหลัง หรือแจ้งผู้ดูแล |
 | 503 | `api_keys_not_configured` | ฝั่ง server ยังไม่ได้ตั้ง API key | แจ้งผู้ดูแล |

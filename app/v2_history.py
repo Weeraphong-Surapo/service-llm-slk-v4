@@ -93,6 +93,12 @@ def analyze(result):
             out['failed_pages'] += 'page_extraction_failed' in w
             out['null_values'] += sum(1 for f in d.get('fields') or [] if f.get('value') is None)
         return out
+    if isinstance(result, dict) and result.get('mode') == 'text':
+        pages = result.get('pages') or []
+        out['pages_returned'] = len(pages)
+        out['warnings_count'] = sum(len(p.get('warnings') or []) for p in pages)
+        out['failed_pages'] = sum(1 for p in pages if not p.get('text'))
+        return out
     if isinstance(result, dict) and 'result' in result and 'description_audit' in result:
         result = result['result']
     pages = result if isinstance(result, list) else [result]
@@ -146,7 +152,7 @@ class History:
 
     def submitted(self, job, client, raw, params, file_name):
         prompt = (params or {}).get('prompt') or ''
-        mode = self._mode(prompt)
+        mode = 'text:' + params.get('text_engine', 'ocr') if (params or {}).get('mode') == 'text' else self._mode(prompt)
         ftype, pages, text = describe(raw)
         self._safe('''INSERT OR REPLACE INTO job_log(job_id,client,submitted_at,status,file_name,file_type,file_bytes,
             page_count,has_text_layer,speed,include_evidence,prompt_mode,prompt_chars,prompt,version,model)
