@@ -18,7 +18,8 @@ from fastapi.encoders import jsonable_encoder
 
 MAX_JOBS = 100
 TTL = 86400
-MAX_BYTES = 25 * 1024 * 1024
+# Long scans (hundreds of pages) run part by part (app.v2_split); the upload cap is the only size limit.
+MAX_BYTES = int(float(os.getenv('V2_MAX_UPLOAD_MB', '100')) * 1024 * 1024)
 LOG = logging.getLogger(__name__)
 
 
@@ -163,10 +164,16 @@ class Queue:
     def _stage(self,job,stage):
         with self.db() as c:c.execute("UPDATE jobs SET stage=? WHERE id=? AND state IN ('running','cancelling')",(stage,job))
 
+    def _cancelling(self,job):
+        try:
+            with self.db() as c:return c.execute('SELECT state FROM jobs WHERE id=?',(job,)).fetchone()['state']=='cancelling'
+        except sqlite3.Error:return False
+
     def run_job(self,job,raw,params_json):
         r={'raw':raw,'params':params_json}
         from . import v2_metrics
         m=v2_metrics.begin(lambda stage:self._stage(job,stage))
+        m.cancelled=lambda:self._cancelling(job)
         try:
             params=json.loads(r['params']) if r['params'] else None
             result=json.dumps(jsonable_encoder(self.process(r['raw'],params)));error=None;state='completed'

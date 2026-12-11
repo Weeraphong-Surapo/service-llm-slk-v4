@@ -23,6 +23,7 @@ class JobMetrics:
         self.page_fallbacks = 0
         self.corrections = 0
         self.review_fields = 0
+        self.cancelled = lambda: False
 
     def stage(self, name):
         if self.on_stage:

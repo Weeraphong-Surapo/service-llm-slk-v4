@@ -510,8 +510,25 @@ def process_raw(raw,owner_tax_id,prompt,*,generic=False):
 
 
 def run_extract(raw,params):
-    """Run one queued /api/v2/extract job. params were validated at submission."""
+    """Run one queued /api/v2/extract job. params were validated at submission.
+    PDFs longer than V2_PAGE_CHUNK pages run part by part and are merged (app.v2_split)."""
     if not params:raise HTTPException(410,'job_route_removed')
+    from app import v2_split, v2_metrics
+    split=v2_split.parts(raw)
+    if not split:return _run_one(raw,params)
+    m=v2_metrics.current();started=time.monotonic();results=[];offsets=[]
+    for off,part in split:
+        if m.cancelled():raise HTTPException(409,'job_cancelled')
+        results.append(_run_one(part,params));offsets.append(off)
+    if params.get('mode')=='text':
+        return v2_split.merge_text(results,offsets,params.get('chunk_size',1000),params.get('chunk_overlap',150),time.monotonic()-started)
+    if isinstance(results[0],BaseModel):return v2_split.merge_custom(results,offsets,elapsed(time.monotonic()-started))
+    review=v2_split.boundary_balance(results,offsets) if m.pipeline=='hybrid' else []
+    m.review_fields+=len(review)
+    return v2_split.merge_json(results,offsets,review)
+
+
+def _run_one(raw,params):
     if params.get('mode')=='text':
         from app.v2_text import extract_text
         from app import v2_metrics
