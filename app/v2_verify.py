@@ -608,10 +608,14 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
         if read:
             refill_document_number(rec, page, rows, changes, read, task)
         fix_document_number(rec, page, rows, changes)
+        add_book_number(rec, page, rows, changes, task, read)
         proven = {c.get('to') for c in list(prior) + changes if isinstance(c.get('to'), str) and 'document_number' in str(c.get('reason'))}
         sync_tax_invoice_number(rec, page, changes, proven)
         if read:
             crop_document_number(rec, page, rows, changes, read)
+    if 'tax' in enabled_rules:  # names after the number rules: those get the crop-read budget first
+        fix_master_record(rec, page, rows, changes, read, task)
+        fix_buyer_name(rec, page, rows, changes, read)
     if 'amount' in enabled_rules:
         fix_amounts(rec, page, rows, changes)
         fix_before_tax(rec, page, changes)
@@ -747,3 +751,231 @@ def refill_document_number(rec, page, rows, changes, read, task=''):
             if V.path_str(holder + (k,)) in cleared and node[k] is None:
                 node[k] = value
                 changes.append(note(V.path_str(holder + (k,)), None, value, 'tax_invoice_number_follows_document_number', 'vlm_candidate+rule'))
+
+
+BUYER_NAME_KEY = re.compile(r'^(buyer|customer|client)_?name$', re.I)
+BRANCH_ONLY = re.compile(r'^\(?\s*(สำนักงานใหญ่|สนักงานใหญ่|สาขา(ที่)?\s*\S*|head\s*office|branch\s*\S*)\s*\)?$', re.I)
+ADDRESS_START = re.compile(r'^\s*(เลขที่|บ้านเลขที่|ที่อยู่|\d)')
+PARTY_NAME = re.compile(r'^\s*(บริษัท|บจก|บมจ|ห้างหุ้นส่วน|หจก|ร้าน|คุณ|นาย|นาง|น\.ส|มูลนิธิ|สมาคม|โรงเรียน|โรงพยาบาล|สหกรณ์|กลุ่ม'
+                        r'|mr\.?|mrs\.?|ms\.?|[A-Z0-9&.,\' -]{3,}\b(co|company|ltd|limited|inc|corp|corporation)\b)', re.I)
+NAME_LABEL = re.compile(r'นามผ|ชื่อลูกค้า|ชื่อผู้ซื้อ|ลูกค้า|ได้รับเงินจาก|sold\s*to|bill\s*to|customer|buyer', re.I)
+COMPANY = re.compile(r'บริษัท|ห้างหุ้นส่วน|หจก|บจก|co\.?,?\s*ltd|limited|company', re.I)
+
+
+def _sim(a, b):
+    from difflib import SequenceMatcher
+    a, b = V.fold(a), V.fold(b)
+    return SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+
+
+def _on_page_text(name, page):
+    """Best similarity of a name to an OCR block or to the end of a block (label + name printed together)."""
+    best = 0.0
+    n = V.fold(name)
+    for b in page.blocks:
+        t = V.fold(b.text)
+        best = max(best, _sim(name, b.text), _sim(n, t[-len(n):]) if len(t) > len(n) else 0.0)
+    return best
+
+
+def _issuer_name(page):
+    """The company name printed in the page header (top fifth), as OCR read it."""
+    top = [b for b in page.blocks if b.bbox[3] <= page.height * 0.2 and COMPANY.search(b.text)]
+    return min(top, key=lambda b: b.bbox[1]).text if top else None
+
+
+def _name_crop(page, label):
+    h = label.bbox[3] - label.bbox[1]
+    return (max(0, label.bbox[0] - h), max(0, label.bbox[1] - 1.8 * h), page.width * 0.62, min(page.height, label.bbox[3] + 0.9 * h))
+
+
+def fix_buyer_name(rec, page, rows, changes, read):
+    """A buyer name that is a branch word, an address, the issuer's own name or not printed on the page is
+    re-read from a crop of the customer-name line (forms often print the name small, over its label, above
+    a larger «สำนักงานใหญ่»). The reading is accepted when it looks like a party name, is not the issuer
+    and OCR shows it on the page."""
+    if read is None:
+        return
+    issuer = _issuer_name(page)
+    for p, v in list(V.header_paths(rec)):
+        if not BUYER_NAME_KEY.search(str(p[-1])) or not isinstance(v, str) or not v.strip():
+            continue
+        clear = bool(BRANCH_ONLY.match(v.strip()) or ADDRESS_START.match(v) or (issuer and _sim(v, issuer) >= 0.8))
+        old_sim = _on_page_text(v, page)
+        if not clear and old_sim >= 0.6:
+            continue
+        labels = [b for b in page.blocks if NAME_LABEL.search(b.text) and b.bbox[0] < page.width * 0.6 and b.bbox[1] > page.height * 0.1]
+        if not labels:
+            return
+        label = min(labels, key=lambda b: b.bbox[1])
+        from .v2_output_shape import object_shape
+        r = read(None, 'ชื่อลูกค้า/ผู้ซื้อ (บริษัทหรือบุคคล) ที่พิมพ์ต่อจากป้าย «นามผู้ซื้อ» / SOLD TO / ชื่อลูกค้า ซึ่งอาจพิมพ์ตัวเล็กทับป้าย '
+                          'ไม่ใช่คำว่า สำนักงานใหญ่ ไม่ใช่ที่อยู่ และไม่ใช่ชื่อบริษัทผู้ออกเอกสาร',
+                 bbox=_name_crop(page, label), schema=object_shape({'name': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}}))
+        new = (r or {}).get('name') if isinstance(r, dict) else None
+        if not isinstance(new, str):
+            return
+        new = re.sub(r'^\s*(นามผู้ซื้อ|ชื่อลูกค้า|ลูกค้า|sold\s*to)\s*[:：]?\s*', '', re.sub(r'\s+', ' ', new), flags=re.I).strip()
+        if (PARTY_NAME.match(new) and not BRANCH_ONLY.match(new) and not ADDRESS_START.match(new)
+                and not (issuer and _sim(new, issuer) >= 0.8) and _on_page_text(new, page) >= max(0.6, 0 if clear else old_sim + 0.05)
+                and new != v):
+            V.put(rec, p, new)
+            changes.append(note(V.path_str(p), v, new, 'buyer_name_crop_reread', 'vlm_candidate+rule'))
+
+
+MASTER_CODE = re.compile(r'รหัส\S{0,12}\s*=\s*(ใช้)?\s*เลขประจำตัวผู้เสียภาษี|code\s*=\s*(the\s*)?(13-digit\s*)?tax\s*id', re.I)
+VENDOR_TASK = re.compile(r'เจ้าหนี้|\bvendors?\b|\bsuppliers?\b|\bcreditors?\b', re.I)
+
+
+def _master(rec):
+    """(path, node, keys) of a party master record: code, name and taxpayer-id fields, no document number."""
+    for p, node in [((), rec)] + [((k,), v) for k, v in rec.items() if isinstance(v, dict)]:
+        keys = {n: next((k for k in node if isinstance(k, str) and re.fullmatch(rx, k, re.I)), None)
+                for n, rx in (('code', r'code'), ('name', r'name_?1?|name_?th'), ('tax', r'tax_?no|tax_?id'), ('addr', r'address'), ('tel', r'telephone|tel|phone'))}
+        if keys['code'] and keys['tax'] and keys['name'] and not any(V.DOCNO_KEY.search(str(k)) for k in node):
+            return p, node, keys
+    return None
+
+
+def fix_master_record(rec, page, rows, changes, read, task=''):
+    """Vendor/customer master records (e.g. 1.1.1 รายละเอียดเจ้าหนี้).
+    * When the task defines the code as the 13-digit tax id, a code that is not a valid tax id takes the
+      record's valid tax id (and an empty tax id takes a valid code).
+    * When the task asks for the vendor and the name read is the one printed in the customer box, the
+      issuer's name, address and phone are re-read from the page header."""
+    m = _master(rec) if isinstance(rec, dict) else None
+    if not m:
+        return
+    path, node, k = m
+    pre = lambda key: path + (key,)
+    vendor = bool(VENDOR_TASK.search(task or '')) and 'ลูกหนี้' not in (task or '')
+    labels = [b for b in page.blocks if NAME_LABEL.search(b.text)]
+
+    def in_customer_box(b):
+        return any(-0.3 * (l.bbox[3] - l.bbox[1]) <= b.bbox[1] - l.bbox[1] <= 6 * (l.bbox[3] - l.bbox[1])
+                   and abs(b.bbox[0] - l.bbox[0]) < page.width * 0.35 for l in labels)
+    if vendor:
+        # The vendor's id is not the one printed in the customer box (that is our own id on a purchase).
+        ids = [(d, b, side) for d, b, side in ocr_tax_ids(page, rows) if side != 'repaired']
+        cust = {d for d, b, side in ids if side == 'buyer' or in_customer_box(b)}
+        others = sorted({d for d, _, _ in ids} - cust)
+        cur = V.tax_id_digits(node[k['tax']])
+        seen = {d for d, _, _ in ids}
+        # cur printed in the customer box, or not seen by OCR at all while one id is printed outside the box
+        # in the page header: that one is the vendor's.
+        header = [d for d, b, _ in ids if d in others and b.bbox[1] < page.height * 0.35]
+        if cur and labels and ((cur in cust and len(others) == 1) or (cur not in seen and len(others) == 1 and header)):
+            for f in ('tax', 'code'):
+                if V.tax_id_digits(node[k[f]]) == cur:
+                    changes.append(note(V.path_str(pre(k[f])), node[k[f]], others[0], 'vendor_tax_id_not_customer_box_id', 'ocr+rule'))
+                    node[k[f]] = others[0]
+    if MASTER_CODE.search(task or ''):
+        code, tax = V.tax_id_digits(node[k['code']]), V.tax_id_digits(node[k['tax']])
+        if tax and not code and node[k['code']] != tax:
+            changes.append(note(V.path_str(pre(k['code'])), node[k['code']], tax, 'master_code_is_tax_id', 'rule')); node[k['code']] = tax
+        elif code and not node[k['tax']]:
+            changes.append(note(V.path_str(pre(k['tax'])), node[k['tax']], code, 'master_tax_id_from_code', 'rule')); node[k['tax']] = code
+    if vendor and labels:
+        _vendor_name(node, k, pre, page, changes, read, labels, in_customer_box)
+        _vendor_id_by_name(node, k, pre, page, rows, changes)
+
+
+def _vendor_id_by_name(node, k, pre, page, rows, changes):
+    """With two or more ids on the page, the vendor's is the one printed nearest below the vendor's name."""
+    name = node[k['name']]
+    if not isinstance(name, str):
+        return
+    nb = [b for b in page.blocks if _sim(name, b.text) >= 0.6]
+    ids = [(d, b) for d, b, side in ocr_tax_ids(page, rows) if side != 'repaired']
+    if not nb or len({d for d, _ in ids}) < 2:
+        return
+    n = min(nb, key=lambda b: b.bbox[1])
+    h = max(1.0, n.bbox[3] - n.bbox[1])
+    def dist(b):
+        dy = b.bbox[1] - n.bbox[1]
+        return float('inf') if dy < -h or dy > 12 * h else abs(dy) + abs(b.bbox[0] - n.bbox[0]) * 0.5
+    ranked = sorted(((dist(b), d) for d, b in ids), key=lambda x: x[0])
+    if ranked[0][0] == float('inf') or (len(ranked) > 1 and ranked[1][1] != ranked[0][1] and ranked[1][0] < 2 * ranked[0][0]):
+        return
+    best = ranked[0][1]
+    cur = V.tax_id_digits(node[k['tax']])
+    if cur and cur != best and cur in {d for d, _ in ids}:
+        for f in ('tax', 'code'):
+            if V.tax_id_digits(node[k[f]]) == cur:
+                changes.append(note(V.path_str(pre(k[f])), node[k[f]], best, 'vendor_tax_id_nearest_vendor_name', 'ocr+rule'))
+                node[k[f]] = best
+
+
+def _vendor_name(node, k, pre, page, changes, read, labels, in_customer_box):
+    name = node[k['name']]
+    if read is None or not isinstance(name, str) or not name.strip():
+        return
+    hits = [b for b in page.blocks if _sim(name, b.text) >= 0.75 or (len(V.fold(b.text)) > len(V.fold(name)) and _sim(name, V.fold(b.text)[-len(V.fold(name)):]) >= 0.8)]
+    # Re-read when the name is printed only in the customer box, or is not printed at all (a logo, a misread).
+    if hits and not all(in_customer_box(b) for b in hits) and PARTY_NAME.match(name):
+        return
+    from .v2_output_shape import object_shape
+    s = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
+    r = read(None, 'ข้อมูลผู้ออกเอกสาร (ผู้ขาย/ผู้ให้บริการ) บนหัวกระดาษ: name คือชื่อบริษัทผู้ออกเอกสาร (ภาษาไทยถ้ามี) address คือที่อยู่ของผู้ออกเอกสาร '
+                   'telephone คือเบอร์โทรของผู้ออกเอกสาร ไม่ใช่ข้อมูลลูกค้า',
+             bbox=(0, 0, page.width, page.height * 0.25), schema=object_shape({'name': s, 'address': s, 'telephone': s}))
+    if not isinstance(r, dict) or not isinstance(r.get('name'), str):
+        return
+    new = re.sub(r'\s+', ' ', r['name']).strip()
+    if not PARTY_NAME.match(new) or _sim(new, name) >= 0.8 or _on_page_text(new, page) < 0.6:
+        return
+    if any(in_customer_box(b) for b in page.blocks if _sim(new, b.text) >= 0.75):
+        return
+    changes.append(note(V.path_str(pre(k['name'])), name, new, 'vendor_name_from_header_not_customer_box', 'vlm_candidate+rule')); node[k['name']] = new
+    for f in ('addr', 'tel'):
+        val = r.get('address' if f == 'addr' else 'telephone')
+        if k[f] and isinstance(val, str) and val.strip() and val.strip() != node[k[f]]:
+            changes.append(note(V.path_str(pre(k[f])), node[k[f]], val.strip(), 'vendor_' + ('address' if f == 'addr' else 'telephone') + '_from_header', 'vlm_candidate+rule'))
+            node[k[f]] = val.strip()
+
+
+BOOK_LABEL = re.compile(r'เล่ม\s*ที่|เลม\s*ที่|เล่มที|book\s*no', re.I)
+
+
+def add_book_number(rec, page, rows, changes, task='', read=None):
+    """When the task asks for «เล่มที่/เลขที่» and the document number came back without the book part, the
+    book number is the short value OCR shows after the «เล่มที่» label in the page header."""
+    if 'เล่มที่' not in (task or ''):
+        return
+    book = None
+    for lab in sorted((b for b in page.blocks if BOOK_LABEL.search(b.text) and b.bbox[1] < page.height * 0.35), key=lambda b: b.bbox[1]):
+        m = BOOK_LABEL.search(lab.text)
+        t = re.match(r'\s*[:.]?\s*([0-9A-Za-z\-]{1,6})\b', lab.text[m.end():])
+        if t and re.search(r'\d', t.group(1)):
+            book = t.group(1); break
+        # The value is often printed on the dotted line, a little above or below the label, to its right.
+        h = lab.bbox[3] - lab.bbox[1]; cy = (lab.bbox[1] + lab.bbox[3]) / 2
+        right = [b for b in page.blocks if b is not lab and b.bbox[0] >= lab.bbox[2] - h and b.bbox[0] - lab.bbox[2] < page.width * 0.3
+                 and abs((b.bbox[1] + b.bbox[3]) / 2 - cy) <= 1.2 * h and re.fullmatch(r'\s*[0-9A-Za-z\-]{1,6}\s*', b.text) and re.search(r'\d', b.text)]
+        if right:
+            book = min(right, key=lambda b: b.bbox[0]).text.strip(); break
+    for h in [()] + [(k,) for k, v in rec.items() if isinstance(v, dict)]:
+        node = V.get(rec, h) if h else rec
+        dk = next((k for k in node if isinstance(k, str) and V.DOCNO_KEY.search(k) and isinstance(node[k], str)), None)
+        if not dk:
+            continue
+        cur = node[dk].strip()
+        if not book and read is not None and cur and '/' not in cur and _on_page(cur, page) and not V.tax_id_digits(cur):
+            # OCR missed the label: ask the VLM for both parts and keep the book only when the number matches.
+            from .v2_output_shape import object_shape
+            sub = object_shape({'book_no': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}, 'number': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}})
+            r = read(None, 'เลขที่ของเอกสารนี้ในหัวกระดาษ: book_no คือค่าหลังป้าย «เล่มที่» (ถ้าไม่มีให้ null) number คือค่าหลังป้าย «เลขที่» / No.',
+                     bbox=(page.width * 0.45, 0, page.width, page.height * 0.32), schema=sub)
+            if isinstance(r, dict) and isinstance(r.get('number'), str) and V.compact_id(r['number']) == V.compact_id(cur) \
+                    and isinstance(r.get('book_no'), str) and re.fullmatch(r'[0-9A-Za-z\-]{1,6}', r['book_no'].strip()) \
+                    and re.search(r'\d', r['book_no']) and _on_page(r['book_no'].strip(), page):
+                book = r['book_no'].strip()
+        if not book:
+            continue
+        if not cur or '/' in cur or cur == book or not _on_page(cur, page) or V.tax_id_digits(cur):
+            continue
+        new = f'{book}/{cur}'
+        node[dk] = new; changes.append(note(V.path_str(h + (dk,)), cur, new, 'book_number_added_from_ocr', 'ocr+rule'))
+        for k in [k for k in node if isinstance(k, str) and TAXNO_KEY.search(k)]:
+            if node[k] in (cur, None, ''):
+                changes.append(note(V.path_str(h + (k,)), node[k], new, 'tax_invoice_number_follows_document_number', 'ocr+rule')); node[k] = new

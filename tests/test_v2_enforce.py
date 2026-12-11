@@ -1,0 +1,71 @@
+from app.v2_enforce import HIDDEN_ITEM, add_hidden_item, enforce
+from app.v2_output_shape import object_shape
+
+TASK = 'ปี พ.ศ. ในบิล แปลงเป็น ค.ศ. (ลบ 543) ... ตัดจุลภาคคั่นหลักพัน ... DueDate = DocDate + CreditDay'
+
+
+def doc(**k):
+    d = {'doc_date': '04/09/2569', 'credit_day': '30 Days', 'due_date': '04/12/2569', 'tax_rate': '7.00%',
+         'before_tax_amount': '485.96', 'tax_amount': '34.02', 'total_amount': '519.98'}
+    d.update(k)
+    return d
+
+
+def test_days_rate_dates_and_separators_follow_the_task():
+    rec = {'document': doc(before_tax_amount='30,000.00', tax_amount='2,100.00', total_amount='32,100.00')}
+    enforce(rec, TASK)
+    d = rec['document']
+    assert d['credit_day'] == '30' and d['tax_rate'] == '7'
+    assert d['doc_date'] == '04/09/2026' and d['due_date'] == '04/10/2026'
+    assert d['before_tax_amount'] == '30000.00' and d['total_amount'] == '32100.00'
+
+
+def test_no_conversion_or_comma_removal_unless_the_task_asks():
+    rec = {'document': doc(before_tax_amount='30,000.00', credit_day='7')}
+    enforce(rec, 'วันที่เก็บตามที่ปรากฏ ไม่แปลง พ.ศ./ค.ศ.')
+    d = rec['document']
+    assert d['doc_date'] == '04/09/2569' and d['due_date'] == '11/09/2569' and d['before_tax_amount'] == '30,000.00'
+
+
+def test_cash_and_unparsable_credit_leave_due_date():
+    rec = {'document': doc(credit_day='0', due_date='04/09/2569')}
+    assert not [c for c in enforce(rec, '') if 'due' in c['reason']]
+    rec = {'document': doc(credit_day=None, due_date=None)}
+    enforce(rec, '')
+    assert rec['document']['due_date'] is None
+
+
+def test_line_vat_rounds_per_line_and_adds_up_to_the_printed_vat():
+    lines = [{'before_tax_amount': b, 'tax_amount': '0', 'net_amount': '0'} for b in ('0.00', '37.38', '37.38', '18.69', '93.46')]
+    rec = {'document': doc(before_tax_amount='186.91', tax_amount='13.08', total_amount='199.99'), 'items': lines}
+    enforce(rec, '')
+    taxes = [x['tax_amount'] for x in rec['items']]
+    assert taxes[0] == '0.00' and taxes[1] == '2.62'
+    assert round(sum(float(t) for t in taxes), 2) == 13.08
+    assert all(abs(float(x['net_amount']) - float(x['before_tax_amount']) - float(x['tax_amount'])) < 1e-9 for x in rec['items'])
+
+
+def test_line_vat_skipped_when_lines_and_vat_disagree():
+    lines = [{'before_tax_amount': '1000.00', 'tax_amount': '70.00', 'net_amount': '1070.00'}]
+    rec = {'document': doc(before_tax_amount='2000.00', tax_amount='140.00'), 'items': lines}
+    enforce(rec, '')
+    assert rec['items'][0] == {'before_tax_amount': '1000.00', 'tax_amount': '70.00', 'net_amount': '1070.00'}
+
+
+def test_hidden_item_description_fills_only_empty_names():
+    s = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
+    schema = object_shape({'document': object_shape({'doc_no': s}),
+                           'items': {'type': 'array', 'items': object_shape({'code': s, 'name': s, 'amount': s})}})
+    task, new, key = add_hidden_item('task', schema)
+    assert key == 'items' and HIDDEN_ITEM in new['properties']['items']['items']['properties'] and task.endswith('task')
+    assert HIDDEN_ITEM not in schema['properties']['items']['items']['properties']
+    rec = {'items': [{'name': None, 'amount': '1', HIDDEN_ITEM: 'งานขนย้าย  เครื่องจักร'}, {'name': 'X', 'amount': '2', HIDDEN_ITEM: 'Y'}]}
+    ch = enforce(rec, '', key)
+    assert rec['items'] == [{'name': 'งานขนย้าย เครื่องจักร', 'amount': '1'}, {'name': 'X', 'amount': '2'}]
+    assert ch[0]['reason'] == 'item_name_from_printed_description'
+
+
+def test_hidden_item_not_added_when_items_have_a_description():
+    s = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
+    schema = object_shape({'items': {'type': 'array', 'items': object_shape({'description': s, 'amount': s})}})
+    assert add_hidden_item('t', schema) == ('t', schema, None)

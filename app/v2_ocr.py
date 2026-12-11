@@ -349,3 +349,55 @@ def crop(page, bbox, pad=0.5, max_side=1800):
             f = 400 / max(region.size)
             region = region.resize((int(region.width * f), int(region.height * f)), Image.LANCZOS)
         return _png(region)
+
+
+def _sideways_turn(im, prov):
+    """Degrees (clockwise) that make a sideways page upright, 0 when it already reads across.
+    A page scanned at 90 degrees has text boxes taller than wide; the upright turn is the one whose OCR reads
+    with clearly higher confidence."""
+    rows = prov.read(im)
+    if len(rows) < 12:
+        return 0
+    tall = sum(1 for _, b, _, _ in rows if (b[3] - b[1]) > 1.5 * (b[2] - b[0]))
+    if tall < 0.6 * len(rows):
+        return 0
+    score = {}
+    for ccw, cw in ((90, 270), (270, 90)):
+        r = prov.read(im.rotate(ccw, expand=True))
+        score[cw] = sum(c for _, _, c, _ in r) / len(r) if len(r) >= 12 else 0.0
+    best = max(score, key=score.get); other = min(score, key=score.get)
+    return best if score[best] >= 0.8 and score[best] - score[other] >= 0.1 else 0
+
+
+def upright(raw):
+    """raw with sideways pages turned upright (V2_AUTO_ROTATE=1), so the VLM and the OCR read them across.
+    Returns (raw, [(page_no, degrees)]). Any OCR failure leaves the document as it is."""
+    if os.getenv('V2_AUTO_ROTATE', '1') == '0':
+        return raw, []
+    prov = provider()
+    turned = []
+    try:
+        if raw.startswith(b'%PDF-'):
+            with pymupdf.open(stream=raw, filetype='pdf') as doc:
+                if doc.needs_pass or not 1 <= len(doc) <= MAX_PAGES:
+                    return raw, []
+                for n, p in enumerate(doc, 1):
+                    d = min(110.0, 72 * 1400 / max(p.rect.width, p.rect.height))
+                    im = Image.open(io.BytesIO(render(p, d))).convert('RGB')
+                    cw = _sideways_turn(im, prov)
+                    if cw:
+                        p.set_rotation((p.rotation + cw) % 360); turned.append((n, cw))
+                return (doc.tobytes(garbage=0, deflate=True) if turned else raw), turned
+        with Image.open(io.BytesIO(raw)) as src:
+            if src.format not in ('PNG', 'JPEG') or src.width * src.height > MAX_PIXELS:
+                return raw, []
+            im = ImageOps.exif_transpose(src).convert('RGB')
+        small = im.copy(); small.thumbnail((1400, 1400))
+        cw = _sideways_turn(small, prov)
+        if not cw:
+            return raw, []
+        out = io.BytesIO(); im.rotate(-cw, expand=True).save(out, format='PNG')
+        return out.getvalue(), [(1, cw)]
+    except Exception as exc:  # orientation is a convenience: the job continues with the file as sent
+        LOG.warning('v2 auto-rotate skipped: %s', type(exc).__name__)
+        return raw, []

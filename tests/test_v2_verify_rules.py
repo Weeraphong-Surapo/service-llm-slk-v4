@@ -104,3 +104,86 @@ def test_taxno_in_a_master_record_is_the_tax_id_and_is_kept():
     rec = {'document': {'doc_no': '17/0-37', 'tax_no': '0105557047106'}}
     verify(rec, pg, ('doc',))
     assert rec['document']['tax_no'] == '17/0-37'
+
+
+def _bm_page():
+    return _vpage([('บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด', (200, 40, 800, 80), 0.95),
+                   ('เลขประจำตัวผู้เสียภาษีอากร 0105550090936', (60, 200, 700, 230), 0.95),
+                   ('นามผู้ซื้อบริษัท สยามฟู้ดส์อินดัสทรี่ จำกัด', (60, 260, 600, 290), 0.9),
+                   ('SOLDTO', (60, 292, 160, 310), 0.97),
+                   ('สำนักงานใหญ่', (100, 320, 300, 350), 0.97),
+                   ('เลขที่ 88/8 หมู่ที่ 12', (100, 360, 500, 390), 0.97),
+                   ('0745539002982', (300, 450, 600, 480), 0.97)])
+
+
+def test_buyer_name_branch_word_is_reread_from_the_name_line():
+    asked = []
+    def read(b, what, bbox=None, schema=None):
+        asked.append(bbox); return {'name': 'บริษัท สยามฟู้ดส์อินดัสทรี่ จำกัด'}
+    rec = {'document': {'buyer_name': 'สำนักงานใหญ่', 'buyer_tax_id': '0745539002982'}}
+    ch = verify(rec, _bm_page(), ('tax',), read=read)
+    assert rec['document']['buyer_name'] == 'บริษัท สยามฟู้ดส์อินดัสทรี่ จำกัด' and ch[-1]['reason'] == 'buyer_name_crop_reread'
+    for wrong in ('บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด', 'สำนักงานใหญ่', 'บริษัท ไม่มี บนใบ จำกัด'):
+        rec = {'document': {'buyer_name': 'สำนักงานใหญ่'}}
+        verify(rec, _bm_page(), ('tax',), read=lambda b, w, bbox=None, schema=None, x=wrong: {'name': x})
+        assert rec['document']['buyer_name'] == 'สำนักงานใหญ่'
+
+
+def test_good_buyer_name_is_not_reread():
+    asked = []
+    rec = {'document': {'buyer_name': 'บริษัท สยามฟู้ดส์อินดัสทรี่ จำกัด'}}
+    verify(rec, _bm_page(), ('tax',), read=lambda *a, **k: asked.append(1) or {'name': 'x'})
+    assert not asked and rec['document']['buyer_name'] == 'บริษัท สยามฟู้ดส์อินดัสทรี่ จำกัด'
+
+
+def test_master_code_takes_the_tax_id_only_when_the_task_says_so():
+    task = 'รหัสเจ้าหนี้ = ใช้เลขประจำตัวผู้เสียภาษีอากร 13 หลัก'
+    rec = {'document': {'Code': 'IN126100004', 'Name1': 'S&D', 'TaxNo': '0105550090936'}}
+    verify(rec, _bm_page(), ('tax',), task=task)
+    assert rec['document']['Code'] == '0105550090936'
+    rec = {'document': {'Code': 'V001', 'Name1': 'S&D', 'TaxNo': '0105550090936'}}
+    verify(rec, _bm_page(), ('tax',), task='Code = รหัสภายใน')
+    assert rec['document']['Code'] == 'V001'
+
+
+def test_vendor_name_from_customer_box_is_replaced_by_the_issuer():
+    task = 'อ่านเจ้าหนี้จากข้อมูลผู้ขาย'
+    def read(b, what, bbox=None, schema=None):
+        return {'name': 'บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด', 'address': '133 ถนนเชียงใหม่', 'telephone': '02-863-2217'}
+    rec = {'document': {'Code': '0105550090936', 'Name1': 'บริษัท สยามฟู้ดส์อินดัสทรี่ จำกัด', 'TaxNo': '0105550090936', 'Address': 'เลขที่ 88/8', 'Telephone': None}}
+    verify(rec, _bm_page(), ('tax',), read=read, task=task)
+    assert rec['document']['Name1'] == 'บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด' and rec['document']['Telephone'] == '02-863-2217'
+    rec = {'document': {'Code': '0105550090936', 'Name1': 'บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด', 'TaxNo': '0105550090936'}}
+    asked = []
+    verify(rec, _bm_page(), ('tax',), read=lambda *a, **k: asked.append(1) or {}, task=task)
+    assert not asked
+
+
+def test_book_number_added_when_the_task_asks_for_it():
+    rec = {'document': {'doc_no': '0-37', 'tax_no': '0-37'}}
+    verify(rec, _ds_page(), ('doc',), task='ให้ส่ง "เล่มที่/เลขที่"')
+    assert rec['document'] == {'doc_no': '17/0-37', 'tax_no': '17/0-37'}
+    rec = {'document': {'doc_no': '0-37'}}
+    verify(rec, _ds_page(), ('doc',), task='เลขที่เอกสาร')
+    assert rec['document']['doc_no'] == '0-37'
+    rec = {'document': {'doc_no': '17/0-37'}}
+    verify(rec, _ds_page(), ('doc',), task='เล่มที่/เลขที่')
+    assert rec['document']['doc_no'] == '17/0-37'
+
+
+def test_vendor_tax_id_is_not_the_customer_box_id():
+    pg = _vpage([('บริษัท สยามคราฟท์อุตสาหกรรม จำกัด', (600, 40, 950, 70), 0.9),
+                 ('เลขประจำตัวผู้เสียภาษีอากร 0105550090936', (600, 80, 950, 110), 0.9),
+                 ('ชื่อลูกค้า NAME/ADDRESS บจก. พงษ์เจริญ', (40, 150, 500, 180), 0.9),
+                 ('เลขประจำตัวผู้เสียภาษีอากร 0105530035778', (40, 260, 500, 290), 0.9)])
+    rec = {'document': {'Code': '0105530035778', 'Name1': 'x', 'TaxNo': '0105530035778'}}
+    verify(rec, pg, ('tax',), task='อ่านเจ้าหนี้ รหัสเจ้าหนี้ = ใช้เลขประจำตัวผู้เสียภาษีอากร 13 หลัก')
+    assert rec['document']['TaxNo'] == '0105550090936' and rec['document']['Code'] == '0105550090936'
+
+
+def test_book_number_value_printed_beside_the_label():
+    pg = _vpage([('เล่มที่', (700, 100, 780, 130), 0.95), ('17', (850, 88, 880, 115), 0.95), ('เลขที่', (700, 150, 780, 180), 0.95),
+                 ('0-37', (850, 140, 900, 168), 0.95)])
+    rec = {'document': {'doc_no': '0-37', 'tax_no': '0-37'}}
+    verify(rec, pg, ('doc',), task='เล่มที่/เลขที่')
+    assert rec['document']['doc_no'] == '17/0-37'

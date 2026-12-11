@@ -550,7 +550,11 @@ def verified_extract(raw,shape,evidence,speed):
     from app.v2_ocr import read_pages, provider
     from app.v2_verify import verify, add_hidden_seller, strip_hidden, HIDDEN_SELLER
     m=v2_metrics.current();m.pipeline='vlm+ocr';m.ocr_engine=provider().name
-    task,schema,hidden=add_hidden_seller(*shape);shape=(task,schema)
+    from app.v2_enforce import enforce, add_hidden_item
+    from app.v2_ocr import upright
+    raw,turned=upright(raw)
+    task,schema,hidden=add_hidden_seller(*shape)
+    task,schema,hidden_item=add_hidden_item(task,schema);shape=(task,schema)
     pages=[];failed=[]
     def run_ocr():
         t=time.monotonic()
@@ -569,7 +573,7 @@ def verified_extract(raw,shape,evidence,speed):
     for n,(rec,page) in enumerate(zip(recs,pages),1):
         read=None
         if crops:
-            h=Handler(page,layout_of(page),chat,max_calls=int(os.getenv('V2_VERIFY_MAX_CROPS','2')))
+            h=Handler(page,layout_of(page),chat,max_calls=int(os.getenv('V2_VERIFY_MAX_CROPS','3')))
             def read(block,what,h=h,bbox=None,schema=None):
                 r=h.ask([block.id] if block is not None else [],what,bbox=bbox,schema=schema)
                 if schema is not None:return r
@@ -582,13 +586,20 @@ def verified_extract(raw,shape,evidence,speed):
             existing=next((c for c in corrections if c['page']==n),None)
             if existing:existing['changes'].extend(changes)
             else:corrections.append({'page':n,'changes':changes})
+    for n,rec in enumerate(recs,1):
+        changes=enforce(rec,shape[0],hidden_item)
+        if changes:
+            m.corrections+=len(changes)
+            existing=next((c for c in corrections if c['page']==n),None)
+            if existing:existing['changes'].extend(changes)
+            else:corrections.append({'page':n,'changes':changes})
     for rec in recs:strip_hidden(rec,hidden)
     if hidden:
         corrections=[{'page':c['page'],'changes':[x for x in c['changes'] if HIDDEN_SELLER not in str(x.get('field'))]} for c in corrections]
         corrections=[c for c in corrections if c['changes']]
     if not evidence:return result
     env['corrections']=sorted(corrections,key=lambda c:c['page'])
-    env['ocr_verify']={'pages':len(pages),'unavailable':failed or None}
+    env['ocr_verify']={'pages':len(pages),'unavailable':failed or None,'rotated_pages':[{'page':n,'degrees':d} for n,d in turned] or None}
     return env
 
 
