@@ -123,7 +123,7 @@ def test_buyer_name_branch_word_is_reread_from_the_name_line():
     rec = {'document': {'buyer_name': 'สำนักงานใหญ่', 'buyer_tax_id': '0745539002982'}}
     ch = verify(rec, _bm_page(), ('tax',), read=read)
     assert rec['document']['buyer_name'] == 'บริษัท สยามฟู้ดส์อินดัสทรี่ จำกัด' and ch[-1]['reason'] == 'buyer_name_crop_reread'
-    for wrong in ('บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด', 'สำนักงานใหญ่', 'บริษัท ไม่มี บนใบ จำกัด'):
+    for wrong in ('บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด', 'สำนักงานใหญ่', 'เลขที่ 88/8 หมู่ที่ 12'):
         rec = {'document': {'buyer_name': 'สำนักงานใหญ่'}}
         verify(rec, _bm_page(), ('tax',), read=lambda b, w, bbox=None, schema=None, x=wrong: {'name': x})
         assert rec['document']['buyer_name'] == 'สำนักงานใหญ่'
@@ -187,3 +187,22 @@ def test_book_number_value_printed_beside_the_label():
     rec = {'document': {'doc_no': '0-37', 'tax_no': '0-37'}}
     verify(rec, pg, ('doc',), task='เล่มที่/เลขที่')
     assert rec['document']['doc_no'] == '17/0-37'
+
+
+def test_unclear_old_name_needs_a_better_page_match():
+    rec = {'document': {'buyer_name': 'บริษัท สยามพิคซ์ จำกัด'}}
+    verify(rec, _bm_page(), ('tax',), read=lambda *a, **k: {'name': 'บริษัท ไม่มี บนใบ จำกัด'})
+    assert rec['document']['buyer_name'] == 'บริษัท สยามพิคซ์ จำกัด'
+
+
+def test_vendor_tax_id_reread_when_only_the_customer_id_is_seen():
+    pg = _vpage([('บริษัท สยามคราฟท์อุตสาหกรรม จำกัด', (600, 40, 950, 70), 0.9),
+                 ('ชื่อลูกค้า NAME/ADDRESS บจก. พงษ์เจริญ', (40, 150, 500, 180), 0.9),
+                 ('เลขประจำตัวผู้เสียภาษีอากร 0105530035778', (40, 200, 500, 230), 0.9)])
+    task = 'อ่านเจ้าหนี้ รหัสเจ้าหนี้ = ใช้เลขประจำตัวผู้เสียภาษีอากร 13 หลัก'
+    rec = {'document': {'Code': '0105530035778', 'Name1': 'บริษัท สยามคราฟท์อุตสาหกรรม จำกัด', 'TaxNo': '0105530035778'}}
+    verify(rec, pg, ('tax',), read=lambda b, w, bbox=None, schema=None: {} if schema else ['0105530035778', '0105550090936'], task=task)
+    assert rec['document']['TaxNo'] == '0105550090936' and rec['document']['Code'] == '0105550090936'
+    rec = {'document': {'Code': '0105530035778', 'Name1': 'บริษัท สยามคราฟท์อุตสาหกรรม จำกัด', 'TaxNo': '0105530035778'}}
+    verify(rec, pg, ('tax',), read=lambda b, w, bbox=None, schema=None: {} if schema else ['0105550090935'], task=task)
+    assert rec['document']['TaxNo'] == '0105530035778'

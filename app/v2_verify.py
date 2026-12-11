@@ -758,6 +758,7 @@ BRANCH_ONLY = re.compile(r'^\(?\s*(สำนักงานใหญ่|สน�
 ADDRESS_START = re.compile(r'^\s*(เลขที่|บ้านเลขที่|ที่อยู่|\d)')
 PARTY_NAME = re.compile(r'^\s*(บริษัท|บจก|บมจ|ห้างหุ้นส่วน|หจก|ร้าน|คุณ|นาย|นาง|น\.ส|มูลนิธิ|สมาคม|โรงเรียน|โรงพยาบาล|สหกรณ์|กลุ่ม'
                         r'|mr\.?|mrs\.?|ms\.?|[A-Z0-9&.,\' -]{3,}\b(co|company|ltd|limited|inc|corp|corporation)\b)', re.I)
+ADDRESS_LABEL = re.compile(r'\s*(ที่อยู|address)', re.I)
 NAME_LABEL = re.compile(r'นามผ|ชื่อลูกค้า|ชื่อผู้ซื้อ|ลูกค้า|ได้รับเงินจาก|sold\s*to|bill\s*to|customer|buyer', re.I)
 COMPANY = re.compile(r'บริษัท|ห้างหุ้นส่วน|หจก|บจก|co\.?,?\s*ltd|limited|company', re.I)
 
@@ -778,10 +779,25 @@ def _on_page_text(name, page):
     return best
 
 
-def _issuer_name(page):
-    """The company name printed in the page header (top fifth), as OCR read it."""
+def _issuer_block(page):
+    """The company-name block printed in the page header (top fifth), as OCR read it."""
     top = [b for b in page.blocks if b.bbox[3] <= page.height * 0.2 and COMPANY.search(b.text)]
-    return min(top, key=lambda b: b.bbox[1]).text if top else None
+    return min(top, key=lambda b: b.bbox[1]) if top else None
+
+
+def _near_issuer(b, page):
+    """b is printed in the issuer's header block (under the header company name)."""
+    ib = _issuer_block(page)
+    if ib is None:
+        return False
+    h = ib.bbox[3] - ib.bbox[1]
+    cx = lambda x: (x.bbox[0] + x.bbox[2]) / 2
+    return ib.bbox[1] - h <= b.bbox[1] <= ib.bbox[3] + 12 * h and abs(cx(b) - cx(ib)) < page.width * 0.3
+
+
+def _issuer_name(page):
+    b = _issuer_block(page)
+    return b.text if b else None
 
 
 def _name_crop(page, label):
@@ -805,6 +821,8 @@ def fix_buyer_name(rec, page, rows, changes, read):
         if not clear and old_sim >= 0.6:
             continue
         labels = [b for b in page.blocks if NAME_LABEL.search(b.text) and b.bbox[0] < page.width * 0.6 and b.bbox[1] > page.height * 0.1]
+        # OCR may miss the small name line with its label: the address label sits right below it.
+        labels = labels or [b for b in page.blocks if ADDRESS_LABEL.match(b.text) and b.bbox[0] < page.width * 0.6 and b.bbox[1] > page.height * 0.1]
         if not labels:
             return
         label = min(labels, key=lambda b: b.bbox[1])
@@ -817,8 +835,10 @@ def fix_buyer_name(rec, page, rows, changes, read):
             return
         new = re.sub(r'^\s*(นามผู้ซื้อ|ชื่อลูกค้า|ลูกค้า|sold\s*to)\s*[:：]?\s*', '', re.sub(r'\s+', ' ', new), flags=re.I).strip()
         if (PARTY_NAME.match(new) and not BRANCH_ONLY.match(new) and not ADDRESS_START.match(new)
-                and not (issuer and _sim(new, issuer) >= 0.8) and _on_page_text(new, page) >= max(0.6, 0 if clear else old_sim + 0.05)
-                and new != v):
+                and not (issuer and _sim(new, issuer) >= 0.8) and new != v
+                # The old value is certainly wrong (a branch word, an address, the issuer): a party name read from
+                # the name line replaces it. Otherwise the new reading must match the page better than the old one.
+                and (clear or _on_page_text(new, page) >= max(0.4, old_sim + 0.1))):
             V.put(rec, p, new)
             changes.append(note(V.path_str(p), v, new, 'buyer_name_crop_reread', 'vlm_candidate+rule'))
 
@@ -852,7 +872,7 @@ def fix_master_record(rec, page, rows, changes, read, task=''):
     labels = [b for b in page.blocks if NAME_LABEL.search(b.text)]
 
     def in_customer_box(b):
-        return any(-0.3 * (l.bbox[3] - l.bbox[1]) <= b.bbox[1] - l.bbox[1] <= 6 * (l.bbox[3] - l.bbox[1])
+        return any(-0.6 * (l.bbox[3] - l.bbox[1]) <= b.bbox[1] - l.bbox[1] <= 6 * (l.bbox[3] - l.bbox[1])
                    and abs(b.bbox[0] - l.bbox[0]) < page.width * 0.35 for l in labels)
     if vendor:
         # The vendor's id is not the one printed in the customer box (that is our own id on a purchase).
@@ -878,6 +898,39 @@ def fix_master_record(rec, page, rows, changes, read, task=''):
     if vendor and labels:
         _vendor_name(node, k, pre, page, changes, read, labels, in_customer_box)
         _vendor_id_by_name(node, k, pre, page, rows, changes)
+        _vendor_id_reread(node, k, pre, page, rows, changes, read, in_customer_box)
+
+
+def _vendor_id_reread(node, k, pre, page, rows, changes, read, in_customer_box):
+    """The vendor's tax id when the one read is printed in the customer box or not on the page at all (small
+    header print OCR missed): re-read the header beside the issuer's name; accept a check-digit-valid id that
+    differs from the customer-box id."""
+    if read is None:
+        return
+    cur = V.tax_id_digits(node[k['tax']])
+    ids = [(d, b) for d, b, side in ocr_tax_ids(page, rows) if side != 'repaired']
+    where = [b for d, b in ids if d == cur]
+    if _issuer_block(page) is not None:
+        if cur and any(_near_issuer(b, page) for b in where):
+            return  # printed in the issuer's header: already the vendor's
+    elif cur and where and not all(in_customer_box(b) for b in where):
+        return  # printed outside the customer box: already the vendor's
+    cust = {d for d, b in ids if in_customer_box(b)} | ({cur} if cur else set())
+    ib = _issuer_block(page)
+    if ib is not None:
+        h = ib.bbox[3] - ib.bbox[1]
+        bbox = (max(0, ib.bbox[0] - 2 * h), max(0, ib.bbox[1] - h), page.width, min(page.height, ib.bbox[3] + 10 * h))
+    else:
+        bbox = (page.width * 0.4, 0, page.width, page.height * 0.3)
+    got = read(None, 'เลขประจำตัวผู้เสียภาษีอากร 13 หลักของบริษัทผู้ออกเอกสาร (พิมพ์ใต้ชื่อและที่อยู่ของผู้ออกเอกสาร) ไม่ใช่เลขของลูกค้า', bbox=bbox) or []
+    for c in got:
+        d = re.sub(r'\D', '', c)
+        if V.valid_tax_id(d) and d not in cust:
+            for f in ('tax', 'code'):
+                if node[k[f]] is None or V.tax_id_digits(node[k[f]]) == cur or not V.tax_id_digits(node[k[f]]):
+                    changes.append(note(V.path_str(pre(k[f])), node[k[f]], d, 'vendor_tax_id_header_reread', 'vlm_candidate+rule'))
+                    node[k[f]] = d
+            return
 
 
 def _vendor_id_by_name(node, k, pre, page, rows, changes):
@@ -885,8 +938,11 @@ def _vendor_id_by_name(node, k, pre, page, rows, changes):
     name = node[k['name']]
     if not isinstance(name, str):
         return
-    nb = [b for b in page.blocks if _sim(name, b.text) >= 0.6]
+    nb = [b for b in page.blocks if _sim(name, b.text) >= 0.6 and b.bbox[1] < page.height * 0.35]
     ids = [(d, b) for d, b, side in ocr_tax_ids(page, rows) if side != 'repaired']
+    issuer = _issuer_block(page)
+    if not nb and issuer is not None:
+        nb = [issuer]  # the vendor is the issuer: its id is printed with the header company name
     if not nb or len({d for d, _ in ids}) < 2:
         return
     n = min(nb, key=lambda b: b.bbox[1])
@@ -912,7 +968,9 @@ def _vendor_name(node, k, pre, page, changes, read, labels, in_customer_box):
         return
     hits = [b for b in page.blocks if _sim(name, b.text) >= 0.75 or (len(V.fold(b.text)) > len(V.fold(name)) and _sim(name, V.fold(b.text)[-len(V.fold(name)):]) >= 0.8)]
     # Re-read when the name is printed only in the customer box, or is not printed at all (a logo, a misread).
-    if hits and not all(in_customer_box(b) for b in hits) and PARTY_NAME.match(name):
+    ib = _issuer_block(page)
+    issuer_ok = ib is None or _sim(name, ib.text) >= 0.6 or any(_near_issuer(b, page) for b in hits)
+    if hits and not all(in_customer_box(b) for b in hits) and PARTY_NAME.match(name) and issuer_ok:
         return
     from .v2_output_shape import object_shape
     s = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
@@ -922,7 +980,7 @@ def _vendor_name(node, k, pre, page, changes, read, labels, in_customer_box):
     if not isinstance(r, dict) or not isinstance(r.get('name'), str):
         return
     new = re.sub(r'\s+', ' ', r['name']).strip()
-    if not PARTY_NAME.match(new) or _sim(new, name) >= 0.8 or _on_page_text(new, page) < 0.6:
+    if not PARTY_NAME.match(new) or _sim(new, name) >= 0.8 or (_on_page_text(new, page) < 0.6 and not (ib and _sim(new, ib.text) >= 0.5)):
         return
     if any(in_customer_box(b) for b in page.blocks if _sim(new, b.text) >= 0.75):
         return
