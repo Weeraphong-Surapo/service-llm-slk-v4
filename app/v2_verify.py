@@ -613,6 +613,8 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
         sync_tax_invoice_number(rec, page, changes, proven)
         if read:
             crop_document_number(rec, page, rows, changes, read)
+        fix_number_pattern(rec, page, changes, read, task)
+        fix_odd_year(rec, page, rows, changes, read)
     if 'tax' in enabled_rules:  # names after the number rules: those get the crop-read budget first
         fix_master_record(rec, page, rows, changes, read, task)
         fix_buyer_name(rec, page, rows, changes, read)
@@ -1079,3 +1081,101 @@ def fix_free_rows(rec, page, rows, changes):
                         new = _like(lines[i][k], Decimal(0), False)
                         changes.append(note(f'{lk}[{i}].{k}', lines[i][k], new, 'free_row_amount_zero', 'ocr+rule'))
                         lines[i][k] = new
+
+
+TASK_PATTERN = re.compile(r'(?<![A-Za-z0-9])([A-Z]{1,5}[0-9]{0,6})([xX#]{2,8})(?![A-Za-z0-9])')
+
+
+def task_number_patterns(task):
+    """Document-number shapes the task spells out, e.g. «เลขที่รูปแบบ IVB471xxxx» -> IVB471 + 4 digits."""
+    return [(pre, re.compile(re.escape(pre) + r'\d{%d}' % len(xs))) for pre, xs in TASK_PATTERN.findall(task or '') if re.search(r'[A-Z]{2}', pre)]
+
+
+def fix_number_pattern(rec, page, changes, read, task=''):
+    """A document number that breaks the task's own number shape (IVB47110025 for IVB471xxxx: one digit too many)
+    takes the one OCR token on the page that fits the shape and differs by one digit; else a crop re-read of the
+    number next to its label, accepted only when it fits the shape and differs by one digit. Matching tax-invoice
+    numbers follow."""
+    pats = task_number_patterns(task)
+    if not pats:
+        return
+    fits = lambda x: any(q.fullmatch(x) for _, q in pats)
+    for p, v in list(V.header_paths(rec)):
+        if not V.DOCNO_KEY.search(str(p[-1])) or not isinstance(v, str) or not v.strip():
+            continue
+        cur = V.compact_id(v)
+        if fits(cur) or not any(cur.startswith(pre[:3]) for pre, _ in pats):
+            continue
+        close = lambda t: fits(t) and V.digits_close(t, cur, 1)
+        hits = {V.compact_id(t) for t, _ in _tokens(page) if close(V.compact_id(t))}
+        reason = 'document_number_task_pattern_ocr'
+        if len(hits) != 1 and read:
+            label = next((b for b in page.blocks if re.fullmatch(r'\s*(เลขที่|เลขที|No\.?)\s*[:：]?\s*', b.text, re.I)
+                          and b.bbox[1] < page.height * 0.4), None)
+            if label is not None:
+                h = label.bbox[3] - label.bbox[1]
+                bbox = (label.bbox[0], label.bbox[1] - h, min(page.width, label.bbox[2] + 8 * h), label.bbox[3] + 1.5 * h)
+                got = read(None, 'เลขที่เอกสารหลังป้าย «เลขที่» ในภาพนี้ ตัวอักษรและตัวเลขทุกหลักตามที่พิมพ์', bbox=bbox) or []
+                hits = {V.compact_id(t) for c in got if isinstance(c, str) for t in re.findall(r'[A-Z0-9]{4,}', c.upper()) if close(V.compact_id(t))}
+                reason = 'document_number_task_pattern_crop'
+        if len(hits) != 1:
+            continue
+        new = hits.pop()
+        V.put(rec, p, new)
+        changes.append(note(V.path_str(p), v, new, reason, 'ocr+rule' if reason.endswith('ocr') else 'vlm_candidate+rule'))
+        holder = p[:-1]
+        node = V.get(rec, holder) if holder else rec
+        for k in [k for k in node if isinstance(k, str) and TAXNO_KEY.search(k)]:
+            if isinstance(node[k], str) and V.compact_id(node[k]) == cur:
+                node[k] = new
+                changes.append(note(V.path_str(holder + (k,)), v, new, 'tax_invoice_number_follows_document_number', 'rule'))
+
+
+DOC_DATE_KEY = re.compile(r'^(doc|document|invoice|tax)_?date$', re.I)
+
+
+def _year_ce(y):
+    y = int(y)
+    return y - 543 if y > 2400 else y
+
+
+def fix_odd_year(rec, page, rows, changes, read):
+    """A document date whose year is more than a year from today (08/10/2589 -> 2046) is re-checked: a date with the
+    same day and month and a plausible year printed on the page (OCR), else read from a crop next to the «วันที่»
+    label, replaces it in the same era and separator style. Nothing else proves a year, so it is never guessed."""
+    import datetime
+    now = datetime.date.today().year
+    ok = lambda y: abs(_year_ce(y) - now) <= 1
+    for p, v in list(V.header_paths(rec)):
+        if not DOC_DATE_KEY.search(str(p[-1])) or not isinstance(v, str):
+            continue
+        m = V.DATE.fullmatch(v.strip())
+        if not m or len(m.group(3)) != 4 or ok(m.group(3)):
+            continue
+        d, mo = int(m.group(1)), int(m.group(2))
+        def pick(texts):
+            ys = {x.group(3) for t in texts for x in V.DATE.finditer(t)
+                  if int(x.group(1)) == d and int(x.group(2)) == mo and len(x.group(3)) == 4 and ok(x.group(3))}
+            return ys.pop() if len(ys) == 1 else None
+        y = pick(b.text for b in page.blocks)
+        reason = 'document_date_year_from_ocr'
+        if y is None and read:
+            label = next((b for b in page.blocks if re.fullmatch(r'\s*(วันที่|วันที|Date)\s*[:：.]?\s*', b.text, re.I)
+                          and b.bbox[1] < page.height * 0.4), None)
+            if label is not None:
+                h = label.bbox[3] - label.bbox[1]
+                bbox = (label.bbox[0], label.bbox[1] - h, min(page.width, label.bbox[2] + 8 * h), label.bbox[3] + 1.5 * h)
+                y = pick(c for c in (read(None, 'วันที่หลังป้าย «วันที่» ในภาพนี้ เป็น วว/ดด/ปปปป ตามที่พิมพ์', bbox=bbox) or []) if isinstance(c, str))
+                reason = 'document_date_year_from_crop'
+        if y is None:
+            continue
+        y = str(_year_ce(y) + 543 if int(m.group(3)) > 2400 else _year_ce(y))
+        new = v.strip()[:m.start(3)] + y + v.strip()[m.end(3):]
+        V.put(rec, p, new)
+        changes.append(note(V.path_str(p), v, new, reason, 'ocr+rule' if reason.endswith('ocr') else 'vlm_candidate+rule'))
+        holder = p[:-1]
+        node = V.get(rec, holder) if holder else rec
+        for k in [k for k in node if isinstance(k, str) and k != p[-1] and re.search(r'date', k, re.I)]:
+            if node[k] == v:  # the same misread copied into other dates (due date, tax date)
+                node[k] = new
+                changes.append(note(V.path_str(holder + (k,)), v, new, reason, 'ocr+rule' if reason.endswith('ocr') else 'vlm_candidate+rule'))

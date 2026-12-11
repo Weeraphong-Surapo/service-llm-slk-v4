@@ -221,3 +221,40 @@ def test_free_rows_zeroed_only_when_the_item_sum_proves_it():
     rec = {'document': {'sum_of_item_amount': '74.76'}, 'items': items()}   # zeroing does not balance: unchanged
     verify(rec, pg, ('amount',))
     assert [x['amount'] for x in rec['items']] == ['37.38', '37.38', '93.46']
+
+
+def test_document_number_breaking_task_pattern_takes_ocr_or_crop():
+    from test_v2_validate_exceptions import _vpage
+    from app.v2_verify import fix_number_pattern
+    task = 'เลขที่รูปแบบ IVB471xxxx เช่น IVB4711031'
+    pg = _vpage([('เลขที่', (1500, 450, 1600, 520), 0.9), ('IVB4710025', (1600, 470, 1800, 540), 0.9)])
+    rec = {'document': {'doc_no': 'IVB47110025', 'tax_no': 'IVB47110025'}}
+    ch = []; fix_number_pattern(rec, pg, ch, None, task)
+    assert rec['document'] == {'doc_no': 'IVB4710025', 'tax_no': 'IVB4710025'}
+    pg = _vpage([('เลขที่', (1500, 450, 1600, 520), 0.9)])
+    rec = {'document': {'doc_no': 'IVB47110020'}}
+    ch = []; fix_number_pattern(rec, pg, ch, lambda b, w, bbox=None: ['IVB4710020'], task)
+    assert rec['document']['doc_no'] == 'IVB4710020' and ch[0]['reason'] == 'document_number_task_pattern_crop'
+    rec = {'document': {'doc_no': 'IVB47110020'}}
+    fix_number_pattern(rec, pg, [], lambda b, w, bbox=None: ['IVB4719999'], task)   # not one digit away
+    assert rec['document']['doc_no'] == 'IVB47110020'
+    rec = {'document': {'doc_no': 'IVB4710020'}}
+    fix_number_pattern(rec, pg, [], lambda b, w, bbox=None: 1 / 0, task)            # fits: never re-read
+    fix_number_pattern(rec, pg, [], lambda b, w, bbox=None: 1 / 0, 'no pattern here')
+
+
+def test_odd_year_fixed_only_from_page_evidence():
+    import datetime
+    from test_v2_validate_exceptions import _vpage
+    from app.v2_verify import fix_odd_year
+    be = datetime.date.today().year + 543
+    pg = _vpage([('วันที่', (1500, 550, 1600, 610), 0.9)])
+    rec = {'document': {'doc_date': '08/10/2589', 'due_date': '08/10/2589', 'other_date': '01/01/2589'}}
+    ch = []; fix_odd_year(rec, pg, [], ch, lambda b, w, bbox=None: [f'08/10/{be}'])
+    assert rec['document'] == {'doc_date': f'08/10/{be}', 'due_date': f'08/10/{be}', 'other_date': '01/01/2589'}
+    assert ch[0]['reason'] == 'document_date_year_from_crop'
+    rec = {'document': {'doc_date': '08/10/2589'}}
+    fix_odd_year(rec, pg, [], [], lambda b, w, bbox=None: ['09/10/' + str(be)])     # other day: keep
+    assert rec['document']['doc_date'] == '08/10/2589'
+    rec = {'document': {'doc_date': f'08/10/{be}'}}
+    fix_odd_year(rec, pg, [], [], lambda b, w, bbox=None: 1 / 0)                   # plausible: never re-read
