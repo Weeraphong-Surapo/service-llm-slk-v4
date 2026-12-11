@@ -619,6 +619,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
     if 'amount' in enabled_rules:
         fix_amounts(rec, page, rows, changes)
         fix_before_tax(rec, page, changes)
+        fix_free_rows(rec, page, rows, changes)
     return changes
 
 
@@ -1037,3 +1038,44 @@ def add_book_number(rec, page, rows, changes, task='', read=None):
         for k in [k for k in node if isinstance(k, str) and TAXNO_KEY.search(k)]:
             if node[k] in (cur, None, ''):
                 changes.append(note(V.path_str(h + (k,)), node[k], new, 'tax_invoice_number_follows_document_number', 'ocr+rule')); node[k] = new
+
+
+# OCR often reads แถม as แอม/แณม/แฉม; two such words side by side are the price and amount cells of a free row.
+FREE = re.compile(r'แถม|free\s*of\s*charge|\bfoc\b|(?:แ[ถอณฉภ]ม\S{0,1}\s+){1}แ[ถอณฉภ]ม', re.I)
+ITEM_CODE = re.compile(r'\b[A-Z]{2}\s?\d{3,}(?:-\d+)?\b')
+ITEM_SUM_KEY = re.compile(r'^(sum_of_item_amount|sum_of_items?|items?_total|subtotal|total_amount)$', re.I)
+
+
+def fix_free_rows(rec, page, rows, changes):
+    """Rows printed as free («แถม») with an amount the VLM took from a neighbouring row: when OCR shows «แถม» on
+    the row carrying the item's code and zeroing those rows makes the items add up to the printed item sum,
+    their price and amounts are 0."""
+    head = next((n for _, n in [((), rec)] + [((k,), v) for k, v in rec.items() if isinstance(v, dict)]
+                 if any(isinstance(k, str) and ITEM_SUM_KEY.search(k) for k in n)), None)
+    if head is None:
+        return
+    total = _amount(head[next(k for k in head if isinstance(k, str) and ITEM_SUM_KEY.search(k))])
+    if total is None:
+        return
+    texts = [' '.join(b.text for b in r.blocks) for r in rows]
+    for lk, lines in rec.items():
+        if not (isinstance(lines, list) and lines and all(isinstance(x, dict) for x in lines)):
+            continue
+        akey = next((k for k in lines[0] if re.fullmatch(r'amount|line_?total', k, re.I)), None)
+        if not akey:
+            continue
+        amounts = [_amount(x.get(akey)) or Decimal(0) for x in lines]
+        if abs(sum(amounts) - total) <= Decimal('0.011'):
+            continue
+        free = []
+        for i, x in enumerate(lines):
+            codes = {c for v in x.values() if isinstance(v, str) for c in ITEM_CODE.findall(v)}
+            if amounts[i] and codes and any(FREE.search(t) and any(re.sub(r'[\s-]', '', c) in re.sub(r'[\s-]', '', t) for c in codes) for t in texts):
+                free.append(i)
+        if free and abs(sum(a for i, a in enumerate(amounts) if i not in free) - total) <= Decimal('0.011'):
+            for i in free:
+                for k in list(lines[i]):
+                    if re.search(r'price|amount', k, re.I) and _amount(lines[i][k]) not in (None, Decimal(0)):
+                        new = _like(lines[i][k], Decimal(0), False)
+                        changes.append(note(f'{lk}[{i}].{k}', lines[i][k], new, 'free_row_amount_zero', 'ocr+rule'))
+                        lines[i][k] = new

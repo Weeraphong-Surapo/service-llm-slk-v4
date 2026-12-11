@@ -178,8 +178,14 @@ def line_vat(rec, changes):
         if vat is not None:
             diff = vat - sum(taxes)
             last = max((i for i, b in enumerate(bases) if b), default=None)
-            # Only a rounding difference is spread; a larger gap means the lines or the VAT were misread.
+            # Only a rounding difference is spread; a larger gap means the lines or the VAT were misread:
+            # then the line VAT stays as read and only net = before-tax + VAT is applied.
             if last is None or abs(diff) > Decimal('0.01') * max(1, len([b for b in bases if b])):
+                for i, x in enumerate(lines):
+                    t = _dec(x.get(keys['tax']))
+                    if t is not None:
+                        _set(x, (lk, i), keys['net'], _fmt(x[keys['net']], bases[i] + t) if x[keys['net']] is not None else f'{bases[i] + t:.2f}',
+                             'line_net_is_before_tax_plus_vat', changes)
                 continue
             taxes[last] += diff
         for i, x in enumerate(lines):

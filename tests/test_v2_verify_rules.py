@@ -206,3 +206,18 @@ def test_vendor_tax_id_reread_when_only_the_customer_id_is_seen():
     rec = {'document': {'Code': '0105530035778', 'Name1': 'บริษัท สยามคราฟท์อุตสาหกรรม จำกัด', 'TaxNo': '0105530035778'}}
     verify(rec, pg, ('tax',), read=lambda b, w, bbox=None, schema=None: {} if schema else ['0105550090935'], task=task)
     assert rec['document']['TaxNo'] == '0105530035778'
+
+
+def test_free_rows_zeroed_only_when_the_item_sum_proves_it():
+    pg = _vpage([('1 ขายซาก AS5912-0003 ผ้าใบไนล่อน 1 ชิ้น แถม แถม', (60, 400, 900, 430), 0.9),
+                 ('2 ขายซาก OF50010 ผ้าใบไนล่อน 1 ชิ้น 37.38 37.38', (60, 440, 900, 470), 0.9),
+                 ('3 ขายซาก TL57001 ชุดรอก 1 ชิ้น แถม แถม', (60, 480, 900, 510), 0.9)])
+    items = lambda: [{'name': 'ขายซาก AS5912-0003 ผ้าใบ', 'price': '37.38', 'amount': '37.38'},
+                     {'name': 'ขายซาก OF50010 ผ้าใบ', 'price': '37.38', 'amount': '37.38'},
+                     {'name': 'ขายซาก TL57001 ชุดรอก', 'price': '93.46', 'amount': '93.46'}]
+    rec = {'document': {'sum_of_item_amount': '37.38'}, 'items': items()}
+    verify(rec, pg, ('amount',))
+    assert [x['amount'] for x in rec['items']] == ['0.00', '37.38', '0.00'] and rec['items'][0]['price'] == '0.00'
+    rec = {'document': {'sum_of_item_amount': '74.76'}, 'items': items()}   # zeroing does not balance: unchanged
+    verify(rec, pg, ('amount',))
+    assert [x['amount'] for x in rec['items']] == ['37.38', '37.38', '93.46']
