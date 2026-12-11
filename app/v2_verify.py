@@ -1188,7 +1188,8 @@ def fix_tax_id_copied_from_task(rec, page, rows, changes, task=''):
     if not task:
         return
     printed = {d for d, _, _ in ocr_tax_ids(page, rows)} | {d for d, _ in digit_runs(page)}
-    paths = [(p, v) for p, v in V.header_paths(rec) if V.TAXID_KEY.search(str(p[-1])) and isinstance(v, str)]
+    # tax_no next to a doc_no is the tax-invoice number (the VLM sometimes puts the printed id there): not a party id
+    paths = [(p, v) for p, v in V.header_paths(rec) if V.TAXID_KEY.search(str(p[-1])) and not TAXNO_KEY.search(str(p[-1])) and isinstance(v, str)]
     used = {re.sub(r'\D', '', v) for _, v in paths}
     for p, v in paths:
         d = re.sub(r'\D', '', v)

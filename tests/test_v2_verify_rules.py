@@ -268,6 +268,8 @@ def test_tax_id_copied_from_task_list_is_replaced_by_the_printed_one():
     rec = {'document': {'buyer_tax_id': '0105516001101'}}
     ch = []; fix_tax_id_copied_from_task(rec, pg, [], ch, task)
     assert rec['document']['buyer_tax_id'] == '0105535055271'
+    rec = {'document': {'doc_no': 'IVB4710025', 'tax_no': '0105535055271', 'buyer_tax_id': '0105516001101'}}
+    fix_tax_id_copied_from_task(rec, pg, [], [], task); assert rec['document']['buyer_tax_id'] == '0105535055271'
     rec = {'document': {'buyer_tax_id': '0105535055271'}}   # printed: kept
     fix_tax_id_copied_from_task(rec, pg, [], [], task); assert rec['document']['buyer_tax_id'] == '0105535055271'
     pg2 = _vpage([('0105516001101', (1640, 416, 1914, 477), 1.0)])
