@@ -597,6 +597,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
     changes = []
     if 'tax' in enabled_rules:
         fix_tax_id_copied_from_task(rec, page, rows, changes, task)
+        fix_buyer_id_is_issuer(rec, page, rows, changes, read)
         fix_tax_ids(rec, page, rows, changes)
         fix_sides_by_buyer_box(rec, page, rows, changes)
         fix_same_id_both_parties(rec, page, rows, changes)
@@ -1200,3 +1201,55 @@ def fix_tax_id_copied_from_task(rec, page, rows, changes, task=''):
             continue  # OCR may have missed the printed id: keep the value
         V.put(rec, p, free[0]); used.add(free[0])
         changes.append(note(V.path_str(p), v, free[0], 'tax_id_copied_from_task_replaced_by_ocr', 'ocr+rule'))
+
+
+CUSTOMER_LABEL = re.compile(r'ชื่อลูกค้า|นามผู้ซื้อ|ชื่อผู้ซื้อ|^\s*NAME\s*$|SOLD\s*TO|BILL\s*TO', re.I)
+
+
+def _customer_box(page):
+    """(x0, y0, x1, y1) of the customer box: from its name label, the left part of the page, ~15% of the height."""
+    lab = [b for b in page.blocks if CUSTOMER_LABEL.search(b.text) and b.bbox[1] < page.height * 0.45 and b.bbox[0] < page.width * 0.4]
+    if not lab:
+        return None
+    b = min(lab, key=lambda x: x.bbox[1])
+    return (max(0, b.bbox[0] - 10), max(0, b.bbox[1] - 20), page.width * 0.56, min(page.height, b.bbox[1] + page.height * 0.16))
+
+
+def _inside(b, box):
+    cx, cy = (b.bbox[0] + b.bbox[2]) / 2, (b.bbox[1] + b.bbox[3]) / 2
+    return box[0] <= cx <= box[2] and box[1] <= cy <= box[3]
+
+
+def fix_buyer_id_is_issuer(rec, page, rows, changes, read=None):
+    """The buyer tax ID equals the ID printed in the issuer's corner (top of the page, outside the customer box):
+    the VLM took the seller's ID. Use the valid ID OCR reads inside the customer box, else a crop re-read of that box
+    (valid check digit, not the issuer's ID), else clear the buyer ID: an empty ArCode is safer than the seller's."""
+    paths = _party_paths(rec)
+    bp = paths.get('buyer')
+    if bp is None:
+        return
+    cur = V.tax_id_digits(V.get(rec, bp))
+    box = _customer_box(page)
+    if not cur or box is None:
+        return
+    ids = ocr_tax_ids(page, rows)
+    issuer = {d for d, b, _ in ids if not _inside(b, box) and b.bbox[1] < page.height * 0.25 and b.bbox[0] > page.width * 0.5}
+    if cur not in issuer:
+        return
+    inside = {d for d, b, _ in ids if _inside(b, box) and d not in issuer}
+    new, reason = (inside.pop(), 'buyer_tax_id_was_issuer_id_ocr_customer_box') if len(inside) == 1 else (None, None)
+    if new is None and read is not None:
+        got = read(None, 'เลขประจำตัวผู้เสียภาษี 13 หลักของลูกค้าในกรอบนี้ (บรรทัดท้ายของชื่อและที่อยู่ลูกค้า)', bbox=box) or []
+        cands = {re.sub(r'\D', '', c) for c in got if isinstance(c, str)}
+        cands = {c for c in cands if V.valid_tax_id(c) and c not in issuer}
+        if len(cands) == 1:
+            new, reason = cands.pop(), 'buyer_tax_id_was_issuer_id_crop_customer_box'
+    old = V.get(rec, bp)
+    V.put(rec, bp, new)
+    changes.append(note(V.path_str(bp), old, new, reason or 'buyer_tax_id_was_issuer_id_cleared', 'ocr+rule' if reason and 'ocr' in reason else 'vlm_candidate+rule'))
+    holder = bp[:-1]
+    node = V.get(rec, holder) if holder else rec
+    for k in [k for k in node if isinstance(k, str) and re.search(r'^(ar|customer|debtor)_?code$', k, re.I)]:
+        if V.tax_id_digits(node[k]) == cur:
+            node[k] = new or ''
+            changes.append(note(V.path_str(holder + (k,)), cur, node[k], 'ar_code_follows_buyer_tax_id', 'rule'))

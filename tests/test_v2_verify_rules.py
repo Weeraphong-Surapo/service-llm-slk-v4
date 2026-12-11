@@ -275,3 +275,19 @@ def test_tax_id_copied_from_task_list_is_replaced_by_the_printed_one():
     pg2 = _vpage([('0105516001101', (1640, 416, 1914, 477), 1.0)])
     rec = {'document': {'buyer_tax_id': '0105516001101'}}   # really this customer
     fix_tax_id_copied_from_task(rec, pg2, [], [], task); assert rec['document']['buyer_tax_id'] == '0105516001101'
+
+
+def test_buyer_id_equal_to_issuer_corner_id_is_replaced_or_cleared():
+    from test_v2_validate_exceptions import _vpage
+    from app.v2_verify import verify
+    lines = [('ชื่อลูกค้า', (40, 200, 160, 240), 0.9), ('0105535055271', (1530, 150, 1790, 200), 1.0),
+             ('เลขประจำตัวผู้เสียภาษีอากร 0105516001101 สำนักงานใหญ่', (200, 500, 980, 540), 0.86),
+             ('x', (10, 2700, 20, 2710), 0.9)]
+    rec = {'document': {'buyer_tax_id': '0105535055271', 'ar_code': '0105535055271'}}
+    verify(rec, _vpage(lines))
+    assert rec['document']['buyer_tax_id'] == '0105516001101' and rec['document']['ar_code'] != '0105535055271'
+    rec = {'document': {'buyer_tax_id': '0105535055271', 'ar_code': ''}}
+    verify(rec, _vpage(lines[:2] + lines[3:]), read=lambda b, w, bbox=None, schema=None: [])
+    assert rec['document']['buyer_tax_id'] is None
+    rec = {'document': {'buyer_tax_id': '0105516001101'}}            # already the customer's: untouched
+    verify(rec, _vpage(lines)); assert rec['document']['buyer_tax_id'] == '0105516001101'
