@@ -69,3 +69,40 @@ def test_hidden_item_not_added_when_items_have_a_description():
     s = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
     schema = object_shape({'items': {'type': 'array', 'items': object_shape({'description': s, 'amount': s})}})
     assert add_hidden_item('t', schema) == ('t', schema, None)
+
+
+def test_item_text_takes_task_spelling_for_look_alike_letters():
+    from app.v2_enforce import enforce
+    task = 'รายการ ขายซาก/ขายสินค้า = สินค้า'
+    rec = {'items': [{'name': 'ขายชาก AS5912-0003 ผ้าใบ', 'amount': '0.00'}, {'name': 'ชายซาก OF50010'}, {'name': 'ขายสินค้า ชาม'}]}
+    ch = enforce(rec, task)
+    assert [i['name'] for i in rec['items']] == ['ขายซาก AS5912-0003 ผ้าใบ', 'ขายซาก OF50010', 'ขายสินค้า ชาม']
+    assert {c['reason'] for c in ch} == {'spelling_from_task_term'}
+
+
+def test_task_spelling_leaves_header_and_words_the_task_uses():
+    from app.v2_enforce import enforce
+    task = 'ขายซาก และ ขายชาม'
+    rec = {'document': {'name': 'ขายชาก'}, 'items': [{'name': 'ขายชาม'}, {'name': 'ขายชาก'}]}
+    enforce(rec, task)
+    assert rec['document']['name'] == 'ขายชาก' and rec['items'][0]['name'] == 'ขายชาม' and rec['items'][1]['name'] == 'ขายซาก'
+
+
+def test_debtor_code_and_listed_customer_name():
+    from app.v2_enforce import enforce
+    task = 'ArCode = เลขภาษีผู้ซื้อ\nลูกค้าประจำ เช่น บริษัท นำง่ายฮง จำกัด (0105557056423), บริษัท พงษ์จิตต์ จำกัด (0105516001101)'
+    rec = {'document': {'buyer_tax_id': '0105557056423', 'ar_code': '', 'buyer_name': '', 'total_amount': '1.003.66'}}
+    enforce(rec, task)
+    assert rec['document'] == {'buyer_tax_id': '0105557056423', 'ar_code': '0105557056423', 'buyer_name': 'บริษัท นำง่ายฮง จำกัด', 'total_amount': '1,003.66'}
+
+
+def test_debtor_leaves_bad_checksum_unlisted_and_read_names():
+    from app.v2_enforce import enforce
+    task = 'ArCode = เลขภาษีผู้ซื้อ บริษัท นำง่ายฮง จำกัด (0105557056423)'
+    bad = {'document': {'buyer_tax_id': '0105557056424', 'ar_code': '', 'buyer_name': ''}}
+    read = {'document': {'buyer_tax_id': '0105557056423', 'ar_code': 'X1', 'buyer_name': 'บริษัท อื่น จำกัด'}}
+    enforce(bad, task); enforce(read, task)
+    assert bad['document']['ar_code'] == '' and bad['document']['buyer_name'] == ''
+    assert read['document'] == {'buyer_tax_id': '0105557056423', 'ar_code': 'X1', 'buyer_name': 'บริษัท อื่น จำกัด'}
+    no_rule = {'document': {'buyer_tax_id': '0105557056423', 'ar_code': ''}}
+    enforce(no_rule, 'อ่านใบกำกับ'); assert no_rule['document']['ar_code'] == ''

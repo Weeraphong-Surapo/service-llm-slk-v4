@@ -241,6 +241,92 @@ def fill_item_names(rec, key, changes):
             x[nk] = new
 
 
+# Thai letters the readers swap on small print (one stroke or a tail apart).
+CONFUSABLE = {frozenset(x) for x in ('ชซ', 'ขช', 'ขซ', 'ดต', 'บป', 'ผฝ', 'พฟ', 'ถภ', 'ฅค', 'ฃข')}
+THAI_RUN = re.compile(r'[\u0E01-\u0E4E]{4,12}')
+
+
+def task_terms(task):
+    """Thai words the task spells out (e.g. a product word like ขายซาก)."""
+    return sorted({w for w in THAI_RUN.findall(task or '')}, key=len, reverse=True)
+
+
+def _near(a, b):
+    diff = [(x, y) for x, y in zip(a, b) if x != y]
+    return 0 < len(diff) <= 2 and all(frozenset(d) in CONFUSABLE for d in diff)
+
+
+def task_spelling(rec, task, changes):
+    """Item text that differs from a word written in the task only by swapped look-alike letters
+    (ขายชาก for the task's ขายซาก) takes the task's spelling. A spelling the task itself uses is kept."""
+    terms = task_terms(task)
+    if not terms:
+        return
+    known = set(THAI_RUN.findall(task or ''))
+    for path, node in _nodes(rec):
+        if not any(isinstance(i, int) for i in path):
+            continue
+        for k, v in list(node.items()):
+            if not isinstance(v, str) or AMOUNT_KEY.search(k) or not re.search(r'[\u0E01-\u0E4E]', v):
+                continue
+            new = v
+            for t in terms:
+                n = len(t)
+                i = 0
+                while i + n <= len(new):
+                    seg = new[i:i + n]
+                    if seg not in known and _near(seg, t) and not any(seg in w for w in known):
+                        new = new[:i] + t + new[i + n:]; i += n
+                    else:
+                        i += 1
+            if new != v:
+                _set(node, path, k, new, 'spelling_from_task_term', changes)
+
+
+BUYER_TAX_KEY = re.compile(r'^(buyer|customer|ar|debtor)_?tax_?(id|no)$', re.I)
+BUYER_NAME_KEY = re.compile(r'^(buyer|customer|ar|debtor)_?name$', re.I)
+AR_CODE_KEY = re.compile(r'^(ar|customer|debtor)_?code$', re.I)
+AR_CODE_RULE = re.compile(r'(ArCode|รหัสลูก(หนี้|ค้า))\s*=\s*เลข(ประจำตัวผู้เสีย)?ภาษี|(^|\n)\s*-?\s*Code\s*=\s*เลข(ประจำตัวผู้เสีย)?ภาษี', re.I)
+REGISTRY = re.compile(r'((?:บริษัท|ห้างหุ้นส่วน|หจก\.?|บจก\.?)[^()\n,;:]{2,80}?)\s*\(\s*(\d{13})\s*\)')
+DOTTED = re.compile(r'^\s*(-?\d{1,3}(?:\.\d{3})+)\.(\d{2})\s*$')
+
+
+def _tax_ok(v):
+    d = re.sub(r'\D', '', v or '')
+    if len(d) != 13:
+        return None
+    return d if (11 - sum(int(d[i]) * (13 - i) for i in range(12)) % 11) % 10 == int(d[12]) else None
+
+
+def debtor(rec, task, changes):
+    """ArCode = buyer tax ID when the task says so; buyer name from customers the task lists as NAME (tax ID)."""
+    reg = {}
+    for name, tid in REGISTRY.findall(task or ''):
+        reg.setdefault(tid, re.sub(r'\s+', ' ', name).strip())
+    for path, node in _nodes(rec):
+        if any(isinstance(i, int) for i in path):
+            continue
+        tk = next((k for k in node if isinstance(k, str) and BUYER_TAX_KEY.search(k)), None)
+        tid = _tax_ok(node.get(tk)) if tk and isinstance(node.get(tk), str) else None
+        if not tid:
+            continue
+        ck = next((k for k in node if isinstance(k, str) and AR_CODE_KEY.search(k)), None)
+        if ck and not (node.get(ck) or '').strip() and AR_CODE_RULE.search(task or ''):
+            _set(node, path, ck, tid, 'ar_code_is_buyer_tax_id', changes)
+        nk = next((k for k in node if isinstance(k, str) and BUYER_NAME_KEY.search(k)), None)
+        if nk and tid in reg and not (node.get(nk) or '').strip():
+            _set(node, path, nk, reg[tid], 'buyer_name_from_task_customer_list', changes)
+
+
+def dotted_thousands(rec, task, changes):
+    """1.003.66 (dots as thousands separators) -> 1,003.66, or 1003.66 when the task strips separators."""
+    sep = '' if NO_COMMAS.search(task or '') else ','
+    for path, node in _nodes(rec):
+        for k, v in list(node.items()):
+            if isinstance(v, str) and isinstance(k, str) and AMOUNT_KEY.search(k) and (m := DOTTED.match(v)):
+                _set(node, path, k, m.group(1).replace('.', sep) + '.' + m.group(2), 'dots_as_thousands_separators', changes)
+
+
 def enforce(rec, task, hidden_item=None):
     """Apply the task's own formulas and formats to one page result in place; return the change notes."""
     changes = []
@@ -249,6 +335,10 @@ def enforce(rec, task, hidden_item=None):
     fill_item_names(rec, hidden_item, changes)
     if os.getenv('V2_ENFORCE', '1') == '0':
         return changes
+    if os.getenv('V2_TASK_SPELLING', '1') != '0':
+        task_spelling(rec, task, changes)
+    debtor(rec, task, changes)
+    dotted_thousands(rec, task, changes)
     plain_numbers(rec, changes)
     if NO_COMMAS.search(task or ''):
         strip_commas(rec, changes)
