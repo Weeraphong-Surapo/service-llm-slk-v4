@@ -50,3 +50,27 @@ def test_task_list_feeds_registry_and_replaces_unprinted_guess(tmp_path, monkeyp
     pg2 = _vpage([('บริษัท สยามฟู้ดส์ จำกัด', (200, 300, 600, 340), 0.95), ('x', (10, 2800, 20, 2810), 0.9)])
     printed = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': 'บริษัท สยามฟู้ดส์ จำกัด'}}
     R.fill('k', printed, [], pg2); assert printed['document']['buyer_name'] == 'บริษัท สยามฟู้ดส์ จำกัด'
+
+
+def _pcp(no_text):
+    return _vpage([('บริษัท ผู้ขาย จำกัด', (150, 20, 450, 45), 0.9), ('0105535055271', (785, 188, 919, 217), 1.0),
+                   ('ชื่อลูกค้า', (27, 189, 90, 218), 0.9), (no_text, (800, 235, 900, 270), 0.9),
+                   ('654 ถนนเพชรเกษม แขวงวัดท่าพระ เขตบางกอกใหญ่ กทม. 10600', (100, 225, 450, 250), 0.95),
+                   ('บริษัท พงษ์จิตต์ จำกัด', (100, 197, 300, 220), 0.95),
+                   ('เลขประจำตัวผู้เสียภาษีอากร 0105516001101 สำนักงานใหญ่', (100, 285, 495, 315), 0.9), ('x', (5, 1400, 10, 1405), 0.9)])
+
+
+def test_issuer_prefix_and_address_learned_then_applied(tmp_path, monkeypatch):
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    clean = {'document': {'doc_no': 'IVB4710009', 'buyer_tax_id': '0105516001101', 'buyer_name': 'บริษัท พงษ์จิตต์ จำกัด',
+                          'buyer_address': '654 ถนนเพชรเกษม แขวงวัดท่าพระ เขตบางกอกใหญ่ กทม. 10600'}}
+    R.learn('k', clean, _pcp('IVB4710009'), [])
+    faded_pg = _vpage([('0105535055271', (785, 188, 919, 217), 1.0), ('ชื่อลูกค้า', (27, 189, 90, 218), 0.9),
+                       ('บริษท พงษ์ธิตศ์ จำกัด', (106, 197, 271, 232), 0.6), ('x', (5, 1400, 10, 1405), 0.9)])
+    rec = {'document': {'doc_no': 'TVB-4710020', 'tax_no': 'TVB-4710020', 'buyer_tax_id': '0105516001101',
+                        'buyer_name': 'บริษัท พงษ์ชัย จำกัด', 'buyer_address': '654 ถนนเพชรเกษม แขวงบางนาทิศใต้ เขตบางนา'}}
+    ch = []; R.fill('k', rec, ch, faded_pg); R.fix_prefix('k', rec, faded_pg, [], ch)
+    assert rec['document'] == {'doc_no': 'IVB4710020', 'tax_no': 'IVB4710020', 'buyer_tax_id': '0105516001101',
+                               'buyer_name': 'บริษัท พงษ์จิตต์ จำกัด', 'buyer_address': '654 ถนนเพชรเกษม แขวงวัดท่าพระ เขตบางกอกใหญ่ กทม. 10600'}
+    other = {'document': {'doc_no': 'SR4710020'}}
+    R.fix_prefix('k', other, faded_pg, [], []); assert other['document']['doc_no'] == 'SR4710020'   # not a look-alike

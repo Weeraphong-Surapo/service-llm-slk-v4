@@ -644,6 +644,7 @@ def verified_extract(raw,shape,evidence,speed):
             if n==1:v2_registry.learn_task(m.client,shape[0])
             v2_registry.learn(m.client,rec,page,group_rows(page.blocks),changed)
             got=[];v2_registry.fill(m.client,rec,got,page)
+            v2_registry.fix_prefix(m.client,rec,page,group_rows(page.blocks),got)
         except Exception:
             logging.getLogger(__name__).warning('customer registry skipped',exc_info=True);got=[]
         if got:

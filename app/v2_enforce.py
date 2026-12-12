@@ -96,10 +96,13 @@ def plain_numbers(rec, changes):
                     _set(node, path, k, m.group(1), 'tax_rate_as_number', changes)
 
 
+QTY_KEY = re.compile(r'^(qty|quantity|count|จำนวน)$', re.I)
+
+
 def strip_commas(rec, changes):
     for path, node in _nodes(rec):
         for k, v in list(node.items()):
-            if isinstance(k, str) and isinstance(v, str) and COMMA_NUM.fullmatch(v) and AMOUNT_KEY.search(k):
+            if isinstance(k, str) and isinstance(v, str) and COMMA_NUM.fullmatch(v) and (AMOUNT_KEY.search(k) or QTY_KEY.search(k)):
                 _set(node, path, k, v.replace(',', '').strip(), 'thousands_separator_removed', changes)
 
 

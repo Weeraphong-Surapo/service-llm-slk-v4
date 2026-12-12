@@ -31,7 +31,50 @@ def _db(path):
     c = sqlite3.connect(path, timeout=10)
     c.execute('CREATE TABLE IF NOT EXISTS names(client TEXT, tax_id TEXT, name TEXT, seen INTEGER, updated REAL,'
               ' PRIMARY KEY(client, tax_id, name))')
+    c.execute('CREATE TABLE IF NOT EXISTS addresses(client TEXT, tax_id TEXT, address TEXT, seen INTEGER, updated REAL,'
+              ' PRIMARY KEY(client, tax_id, address))')
+    c.execute('CREATE TABLE IF NOT EXISTS prefixes(client TEXT, issuer TEXT, prefix TEXT, seen INTEGER, updated REAL,'
+              ' PRIMARY KEY(client, issuer, prefix))')
     return c
+
+
+def _bump(table, client, key, value, weight=1):
+    path = _path()
+    if not path:
+        return
+    try:
+        with _lock, closing(_db(path)) as c, c:
+            c.execute(f'INSERT INTO {table} VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET seen=seen+?, updated=excluded.updated',
+                      (client, key, value, weight, time.time(), weight))
+    except sqlite3.Error:
+        LOG.warning('customer registry write failed', exc_info=True)
+
+
+def _top(table, col, client, key):
+    path = _path()
+    if not path or not client or not key or not os.path.exists(path):
+        return None
+    try:
+        with _lock, closing(_db(path)) as c:
+            rows = c.execute(f'SELECT {col}, seen FROM {table} WHERE client=? AND {"issuer" if table == "prefixes" else "tax_id"}=? ORDER BY seen DESC',
+                             (client, key)).fetchall()
+    except sqlite3.Error:
+        return None
+    total = sum(s for _, s in rows)
+    return rows[0][0] if rows and rows[0][1] * 3 >= total * 2 else None
+
+
+ADDR_KEY = re.compile(r'^(buyer|customer|ar|debtor)_?(bill_?)?address$', re.I)
+DOC_PREFIX = re.compile(r'^([A-Z]{2,5})-?(\d{5,})$')
+
+
+def issuer_id(page, rows):
+    """The issuer's tax ID: a valid ID printed in the top quarter, right half, outside the customer box."""
+    from .v2_verify import ocr_tax_ids, _customer_box, _inside
+    box = _customer_box(page)
+    ids = [d for d, b, _ in ocr_tax_ids(page, rows) if b.bbox[1] < page.height * 0.25 and b.bbox[0] > page.width * 0.5
+           and not (box and _inside(b, box))]
+    return ids[0] if len(set(ids)) == 1 else None
 
 
 def _norm(name):
@@ -53,10 +96,19 @@ def _buyer_fields(rec):
 
 
 def learn(client, rec, page, rows, changed=()):
-    """Remember the page's (buyer tax ID, buyer name) when OCR proves both. changed: field paths filled by rules."""
+    """Remember the page's (buyer tax ID, buyer name/address) when OCR proves both, and the issuer's document-number
+    prefix when OCR shows the number. changed: field paths filled by rules (not readings)."""
     path = _path()
     if not path or not client or not isinstance(rec, dict) or page is None:
         return
+    from . import v2_validate as V
+    iss = issuer_id(page, rows)
+    if iss:
+        toks = {V.compact_id(t) for b in page.blocks for t in re.findall(r'[A-Z0-9-]{6,}', b.text)}
+        for p, v in V.header_paths(rec):
+            if V.DOCNO_KEY.search(str(p[-1])) and isinstance(v, str) and V.compact_id(v) in toks and V.path_str(p) not in changed \
+                    and (m := DOC_PREFIX.match(v.strip())):
+                _bump('prefixes', client, iss, m.group(1))
     from . import v2_validate as V
     from .v2_verify import (ocr_tax_ids, _on_page_text, _issuer_names, _same_party, PARTY_NAME, BRANCH_ONLY,
                             ADDRESS_START)
@@ -68,6 +120,10 @@ def learn(client, rec, page, rows, changed=()):
             continue
         if V.path_str(holder + (nk,)) in changed:
             continue  # filled by a rule (registry, task list): not a reading
+        ak = next((k for k in node if isinstance(k, str) and ADDR_KEY.search(k)), None)
+        addr = node.get(ak) if ak else None
+        if isinstance(addr, str) and len(addr) > 15 and V.path_str(holder + (ak,)) not in changed and _on_page_text(addr, page) >= 0.85:
+            _bump('addresses', client, tid, _norm(addr))
         name = _norm(name)
         if (not PARTY_NAME.match(name) or BRANCH_ONLY.match(name) or ADDRESS_START.match(name)
                 or any(_same_party(name, x) for x in issuers) or _on_page_text(name, page) < 0.85):
@@ -136,3 +192,41 @@ def fill(client, rec, changes, page=None):
         if name:
             node[nk] = name
             changes.append(note(V.path_str(holder + (nk,)), v, name, 'buyer_name_from_customer_registry', 'registry'))
+            # the address was read from the same faded box: the registry address, when the page does not show the read one
+            ak = next((k for k in node if isinstance(k, str) and ADDR_KEY.search(k)), None)
+            addr = _top('addresses', 'address', client, V.tax_id_digits(node.get(tk))) if ak else None
+            if addr and node.get(ak) != addr and not (isinstance(node.get(ak), str) and page is not None and _on_text(node[ak], page) >= 0.85):
+                changes.append(note(V.path_str(holder + (ak,)), node.get(ak), addr, 'buyer_address_from_customer_registry', 'registry'))
+                node[ak] = addr
+
+
+def _on_text(v, page):
+    from .v2_verify import _on_page_text
+    return _on_page_text(v, page)
+
+
+LOOKALIKE = str.maketrans({'T': 'I', '1': 'I', 'l': 'I', '|': 'I', '0': 'O'})
+
+
+def fix_prefix(client, rec, page, rows, changes):
+    """A document number whose letter prefix differs from the issuer's usual prefix only by look-alike glyphs
+    (TVB-4710020 for IVB...) takes that prefix, without the stray dash. Digits are never changed."""
+    if not client or page is None or not isinstance(rec, dict):
+        return
+    from . import v2_validate as V
+    from .v2_exceptions import note
+    iss = issuer_id(page, rows)
+    pre = _top('prefixes', 'prefix', client, iss) if iss else None
+    if not pre:
+        return
+    for p, v in list(V.header_paths(rec)):
+        if not (V.DOCNO_KEY.search(str(p[-1])) or re.search(r'^tax_?(no|invoice_?no)$', str(p[-1]), re.I)) or not isinstance(v, str):
+            continue
+        m = DOC_PREFIX.match(v.strip())
+        if not m or m.group(1) == pre and '-' not in v:
+            continue
+        got = m.group(1)
+        if len(got) == len(pre) and got != pre and all(a == b or a.translate(LOOKALIKE) == b for a, b in zip(got, pre)) or (got == pre and '-' in v):
+            new = pre + m.group(2)
+            V.put(rec, p, new)
+            changes.append(note(V.path_str(p), v, new, 'document_number_issuer_prefix', 'registry'))
