@@ -91,15 +91,15 @@ def test_number_shape_reread_fills_missing_and_short_numbers(tmp_path, monkeypat
     pat, lead = R.number_shape('k', '0105535055271')
     assert lead == 'IVB4710' and pat.fullmatch('IVB4710025') and not pat.fullmatch('IVB47110025')
     pg = _vpage([('0105535055271', (785, 188, 919, 217), 1.0), ('เลขที่', (787, 235, 837, 280), 0.9), ('x', (10, 1390, 20, 1395), 0.9)])
-    chat = lambda *a, **k: 'IVB4710025'
+    chat = lambda *a, **k: '{"number": "IVB4710025"}'
     rec = {'document': {'doc_no': None, 'tax_no': None}}
     ch = []; R.fix_number_shape('k', rec, pg, [], ch, chat)
     assert rec['document']['doc_no'] == 'IVB4710025' and ch[0]['reason'] == 'document_number_issuer_shape_crop'
     short = {'document': {'doc_no': 'IVB471002', 'tax_no': 'IVB471002'}}
-    R.fix_number_shape('k', short, pg, [], [], lambda *a, **k: 'IVB4710027')
+    R.fix_number_shape('k', short, pg, [], [], lambda *a, **k: '{"number": "IVB4710027"}')
     assert short['document'] == {'doc_no': 'IVB4710027', 'tax_no': 'IVB4710027'}
     far = {'document': {'doc_no': 'IVB471002'}}
-    R.fix_number_shape('k', far, pg, [], [], lambda *a, **k: 'IVB4719999')   # not one digit away: kept
+    R.fix_number_shape('k', far, pg, [], [], lambda *a, **k: '{"number": "IVB4719999"}')   # not one digit away: kept
     assert far['document']['doc_no'] == 'IVB471002'
     ok = {'document': {'doc_no': 'IVB4710020'}}
     R.fix_number_shape('k', ok, pg, [], [], lambda *a, **k: 1 / 0)          # fits: never re-read

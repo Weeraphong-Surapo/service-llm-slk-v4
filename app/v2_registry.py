@@ -329,9 +329,15 @@ def fix_number_shape(client, rec, page, rows, changes, chat):
         got = None
         for img in (base64.b64encode(crop(page, bbox, pad=0.1)).decode(), _enhanced(page, bbox)):
             try:
+                # JSON-schema call: a free-text image call can run to the 180 s timeout on this model
+                import json
+                from .v2_output_shape import object_shape
                 txt = chat(os.getenv('V2_STRUCTURER', 'qwen3-vl:8b-instruct'), img,
-                           [{'role': 'user', 'content': 'เลขที่เอกสารหลังป้าย «เลขที่» / NO. ในภาพนี้ ตัวอักษรและตัวเลขทุกหลัก ตอบเฉพาะเลขที่'}], num_predict=40)
+                           [{'role': 'user', 'content': 'number = เลขที่เอกสารหลังป้าย «เลขที่» / NO. ในภาพนี้ ตัวอักษรและตัวเลขทุกหลักตามที่พิมพ์'}],
+                           object_shape({'number': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}}), num_predict=60)
+                txt = (json.loads(txt) or {}).get('number') or ''
             except Exception:
+                LOG.info('number re-read failed', exc_info=True)
                 continue
             cands = {x for x in re.findall(r'[A-Z0-9]{6,}', re.sub(r'[\s-]', '', (txt or '').upper()))}
             cands = {c for c in cands if pat.fullmatch(c) and (not re.search(r'\d{4}', cur) or V.digits_close(c, cur, 1))}
