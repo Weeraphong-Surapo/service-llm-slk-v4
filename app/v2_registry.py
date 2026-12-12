@@ -33,6 +33,8 @@ def _db(path):
               ' PRIMARY KEY(client, tax_id, name))')
     c.execute('CREATE TABLE IF NOT EXISTS addresses(client TEXT, tax_id TEXT, address TEXT, seen INTEGER, updated REAL,'
               ' PRIMARY KEY(client, tax_id, address))')
+    c.execute('CREATE TABLE IF NOT EXISTS numbers(client TEXT, issuer TEXT, number TEXT, seen INTEGER, updated REAL,'
+              ' PRIMARY KEY(client, issuer, number))')
     c.execute('CREATE TABLE IF NOT EXISTS prefixes(client TEXT, issuer TEXT, prefix TEXT, seen INTEGER, updated REAL,'
               ' PRIMARY KEY(client, issuer, prefix))')
     return c
@@ -110,6 +112,7 @@ def learn(client, rec, page, rows, changed=()):
             if V.DOCNO_KEY.search(str(p[-1])) and isinstance(v, str) and V.compact_id(v) in toks \
                     and (m := DOC_PREFIX.match(v.strip())):
                 _bump('prefixes', client, iss, m.group(1))
+                _bump('numbers', client, iss, m.group(1) + m.group(2))
     from . import v2_validate as V
     from .v2_verify import (ocr_tax_ids, _on_page_text, _issuer_names, _same_party, PARTY_NAME, BRANCH_ONLY,
                             ADDRESS_START)
@@ -254,3 +257,93 @@ def fix_prefix(client, rec, page, rows, changes):
             new = pre + m.group(2)
             V.put(rec, p, new)
             changes.append(note(V.path_str(p), v, new, 'document_number_issuer_prefix', 'registry'))
+
+
+def number_shape(client, issuer):
+    """(regex, lead) of the issuer's document numbers from 3+ OCR-proven ones: the usual prefix, the usual digit
+    count and the leading digits all of them share (IVB471 + 4 digits). None when the history is too thin or mixed."""
+    path = _path()
+    if not path or not client or not issuer or not os.path.exists(path):
+        return None
+    try:
+        with _lock, closing(_db(path)) as c:
+            nums = [r[0] for r in c.execute('SELECT number FROM numbers WHERE client=? AND issuer=?', (client, issuer))]
+    except sqlite3.Error:
+        return None
+    pre = _prefix(client, issuer)
+    parts = [DOC_PREFIX.match(n) for n in nums]
+    digits = [m.group(2) for m in parts if m and m.group(1).translate(LOOKALIKE) == (pre or '').translate(LOOKALIKE)]
+    if not pre or len(digits) < 3:
+        return None
+    from collections import Counter
+    n, k = Counter(len(d) for d in digits).most_common(1)[0]
+    if k * 3 < len(digits) * 2:
+        return None
+    same = [d for d in digits if len(d) == n]
+    lead = os.path.commonprefix(same)[:max(0, n - 3)]
+    return re.compile(re.escape(pre + lead) + r'\d{%d}' % (n - len(lead))), pre + lead
+
+
+def _enhanced(page, bbox):
+    """Grayscale, contrast-stretched, 3x crop: faint carbon-copy print gets dark strokes."""
+    import base64
+    import io
+    from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(page.image)) as im:
+        r = ImageOps.autocontrast(im.convert('L').crop(tuple(int(v) for v in bbox)), cutoff=2)
+        r = r.resize((r.width * 3, r.height * 3), Image.LANCZOS)
+        if max(r.size) > 1800:
+            r.thumbnail((1800, 1800))
+        buf = io.BytesIO(); r.convert('RGB').save(buf, format='PNG')
+        return base64.b64encode(buf.getvalue()).decode()
+
+
+def fix_number_shape(client, rec, page, rows, changes, chat):
+    """A document number that is empty, or does not fit the issuer's learned shape (IVB471 + 4 digits), is re-read
+    from a zoomed crop next to its «เลขที่» label, plain and contrast-enhanced. A reading is used only when it fits
+    the shape; when the old value had digits, the new one must be within one digit of it. Tax-invoice numbers
+    that were empty or equal to the old value follow."""
+    if not client or page is None or chat is None or not isinstance(rec, dict):
+        return
+    from . import v2_validate as V
+    from .v2_exceptions import note
+    iss = issuer_id(page, rows)
+    sh = number_shape(client, iss) if iss else None
+    if not sh:
+        return
+    pat, _ = sh
+    label = next((b for b in page.blocks if re.fullmatch(r'\s*(เลขที่|เลขที|No\.?)\s*[:：.]?\s*', b.text, re.I)
+                  and b.bbox[1] < page.height * 0.4 and b.bbox[0] > page.width * 0.45), None)
+    if label is None:
+        return
+    h = label.bbox[3] - label.bbox[1]
+    bbox = (label.bbox[0], max(0, label.bbox[1] - 0.6 * h), min(page.width, label.bbox[2] + 9 * h), min(page.height, label.bbox[3] + 1.2 * h))
+    for p, v in list(V.header_paths(rec)):
+        if not V.DOCNO_KEY.search(str(p[-1])):
+            continue
+        cur = V.compact_id(v) if isinstance(v, str) else ''
+        if cur and pat.fullmatch(cur):
+            continue
+        import base64
+        from .v2_ocr import crop
+        got = None
+        for img in (base64.b64encode(crop(page, bbox, pad=0.1)).decode(), _enhanced(page, bbox)):
+            try:
+                txt = chat(os.getenv('V2_STRUCTURER', 'qwen3-vl:8b-instruct'), img,
+                           [{'role': 'user', 'content': 'เลขที่เอกสารหลังป้าย «เลขที่» / NO. ในภาพนี้ ตัวอักษรและตัวเลขทุกหลัก ตอบเฉพาะเลขที่'}], num_predict=40)
+            except Exception:
+                continue
+            cands = {x for x in re.findall(r'[A-Z0-9]{6,}', re.sub(r'[\s-]', '', (txt or '').upper()))}
+            cands = {c for c in cands if pat.fullmatch(c) and (not re.search(r'\d{4}', cur) or V.digits_close(c, cur, 1))}
+            if len(cands) == 1:
+                got = cands.pop(); break
+        if not got or got == cur:
+            continue
+        V.put(rec, p, got)
+        changes.append(note(V.path_str(p), v, got, 'document_number_issuer_shape_crop', 'vlm_candidate+registry'))
+        holder = p[:-1]
+        node = V.get(rec, holder) if holder else rec
+        for k in [k for k in node if isinstance(k, str) and re.search(r'^tax_?(no|invoice_?no)$', k, re.I)]:
+            if isinstance(node[k], str) and node[k] and V.compact_id(node[k]) == cur:
+                changes.append(note(V.path_str(holder + (k,)), node[k], got, 'tax_invoice_number_follows_document_number', 'rule'))
+                node[k] = got
