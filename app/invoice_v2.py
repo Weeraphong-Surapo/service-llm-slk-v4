@@ -520,8 +520,8 @@ def run_extract(raw,params):
     for off,part in split:
         if m.cancelled():raise HTTPException(409,'job_cancelled')
         results.append(_run_one(part,params));offsets.append(off)
-    if params.get('mode')=='text':
-        return v2_split.merge_text(results,offsets,params.get('chunk_size',1000),params.get('chunk_overlap',150),time.monotonic()-started)
+    if params.get('mode') in ('text','raw_text'):
+        return v2_split.merge_text(results,offsets,params.get('chunk_size',1000),params.get('chunk_overlap',150),time.monotonic()-started,raw_mode=params['mode']=='raw_text')
     if isinstance(results[0],BaseModel):return v2_split.merge_custom(results,offsets,elapsed(time.monotonic()-started))
     review=v2_split.boundary_balance(results,offsets) if m.pipeline=='hybrid' else []
     m.review_fields+=len(review)
@@ -529,11 +529,12 @@ def run_extract(raw,params):
 
 
 def _run_one(raw,params):
-    if params.get('mode')=='text':
+    if params.get('mode') in ('text','raw_text'):
         from app.v2_text import extract_text
         from app import v2_metrics
-        m=v2_metrics.current();m.pipeline='text-'+params.get('text_engine','ocr')
-        try:return extract_text(raw,params.get('text_engine','ocr'),params.get('chunk_size',1000),params.get('chunk_overlap',150),chat=chat,metrics=m)
+        m=v2_metrics.current();m.pipeline=('raw-' if params['mode']=='raw_text' else 'text-')+params.get('text_engine','ocr')
+        try:return extract_text(raw,params.get('text_engine','ocr'),params.get('chunk_size',1000),params.get('chunk_overlap',150),chat=chat,metrics=m,
+                                thai_fix=params.get('thai_fix',True),raw_mode=params['mode']=='raw_text')
         except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
     prompt=params['prompt'];speed=params.get('speed','thorough')
     # The full-page reader is a second model; with both on one GPU Ollama swaps
@@ -693,12 +694,14 @@ def queue_service():
 
 @app.post('/api/v2/extract',status_code=202,summary='Queue prompt-first OCR; poll GET /api/v2/extract/{job_id}')
 def submit_extract(response:Response,client:Client,file:Annotated[UploadFile,File()],prompt:Annotated[str|None,Form(max_length=MAX_PROMPT_CHARS)]=None,include_evidence:Annotated[bool,Form()]=False,speed:Annotated[Literal['adaptive','fast','thorough'],Form()]='thorough',
-                   mode:Annotated[Literal['json','text'],Form(description='json: answer the prompt (default). text: the document text page by page with chunks, for search/RAG; prompt optional')]='json',
+                   mode:Annotated[Literal['json','text','raw_text'],Form(description='json: answer the prompt (default). text: the document text page by page with chunks, for search/RAG. raw_text: the same text without chunks (no vector store). prompt optional for text and raw_text')]='json',
                    text_engine:Annotated[Literal['ocr','vlm'],Form(description='mode=text: ocr = text layer or PaddleOCR (~1 s/page); vlm = vision-model transcription of scanned pages (~20 s/page)')]='ocr',
                    chunk_size:Annotated[int,Form(ge=0,le=8000,description='mode=text: max characters per chunk; 0 = no chunks')]=1000,
-                   chunk_overlap:Annotated[int,Form(ge=0,le=2000,description='mode=text: overlap between chunks, whole lines')]=150):
+                   chunk_overlap:Annotated[int,Form(ge=0,le=2000,description='mode=text: overlap between chunks, whole lines')]=150,
+                   thai_fix:Annotated[bool,Form(description='mode=text/raw_text: repair misread Thai words and place names with the Thai dictionary and address list; false = OCR text as read')]=True):
     prompt=(prompt or '').strip();params={'prompt':prompt,'include_evidence':include_evidence,'speed':speed}
-    if mode=='text':params.update(mode='text',text_engine=text_engine,chunk_size=chunk_size,chunk_overlap=min(chunk_overlap,max(0,chunk_size//2)))
+    if mode=='text':params.update(mode='text',text_engine=text_engine,chunk_size=chunk_size,chunk_overlap=min(chunk_overlap,max(0,chunk_size//2)),thai_fix=thai_fix)
+    if mode=='raw_text':params.update(mode='raw_text',text_engine=text_engine,chunk_size=0,chunk_overlap=0,thai_fix=thai_fix)
     from app.v2_shaped_extract import requested_shape
     try:
         if mode=='json' and not prompt:raise HTTPException(422,'prompt_required')

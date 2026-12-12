@@ -118,16 +118,20 @@ def boundary_balance(results, offsets):
     return review
 
 
-def merge_text(results, offsets, chunk_size_, overlap, seconds):
+def merge_text(results, offsets, chunk_size_, overlap, seconds, raw_mode=False):
     from .v2_text import chunk
     pages, rotated = [], []
     for r, off in zip(results, offsets):
         pages.extend(_shift(r['pages'], off))
         rotated.extend(_shift(r.get('rotated_pages'), off))
     text = '\n\n'.join(p['text'] for p in pages if p['text'])
-    return {'mode': 'text', 'engine': results[0]['engine'], 'pages': pages, 'text': text,
-            'chunks': chunk(pages, chunk_size_, overlap) if chunk_size_ else [],
-            'rotated_pages': rotated or None, 'chars': len(text), 'seconds': round(seconds, 2)}
+    out = {'mode': 'text', 'engine': results[0]['engine'], 'pages': pages, 'text': text,
+           'chunks': chunk(pages, chunk_size_, overlap) if chunk_size_ and not raw_mode else [],
+           'rotated_pages': rotated or None, 'chars': len(text), 'seconds': round(seconds, 2)}
+    if raw_mode:
+        from .v2_text import as_raw
+        return as_raw(out)
+    return out
 
 
 def merge_custom(results, offsets, timing):

@@ -484,4 +484,22 @@ def enforce(rec, task, hidden_item=None):
         gregorian(rec, changes)
     due_dates(rec, changes)
     line_vat(rec, changes)
+    if os.getenv('V2_THAI_FIX', '1') != '0':
+        thai_spelling(rec, changes)
     return changes
+
+
+ADDRESS_KEY = re.compile(r'addr|ที่อยู่', re.I)
+
+
+def thai_spelling(rec, changes):
+    """Misread business words (บรีษัท, ใบกากับภาษี) and place names in addresses (แขวงแสนดา 10150 -> แสมดำ),
+    checked against the Thai word list and the address list (app.v2_thai). Real words are never changed."""
+    from .v2_thai import fix_text
+    for path, node in _nodes(rec):
+        for k, v in list(node.items()):
+            if not isinstance(v, str) or not re.search(r'[\u0E01-\u0E4E]', v):
+                continue
+            new, fixes = fix_text(v, address=bool(ADDRESS_KEY.search(str(k))))
+            if fixes and new != v:
+                _set(node, path, k, new, 'thai_spelling', changes)

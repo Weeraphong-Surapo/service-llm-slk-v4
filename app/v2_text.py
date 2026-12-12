@@ -82,7 +82,7 @@ def chunk(pages, size, overlap):
     return out
 
 
-def extract_text(raw, engine='ocr', chunk_size=1000, chunk_overlap=150, chat=None, metrics=None):
+def extract_text(raw, engine='ocr', chunk_size=1000, chunk_overlap=150, chat=None, metrics=None, thai_fix=True, raw_mode=False):
     from .v2_ocr import read_pages, upright
     started = time.monotonic()
     raw, turned = upright(raw)
@@ -108,6 +108,10 @@ def extract_text(raw, engine='ocr', chunk_size=1000, chunk_overlap=150, chat=Non
             finally:
                 if metrics is not None:
                     metrics.add('vlm', time.monotonic() - t); metrics.vlm_calls += 1
+        if thai_fix and entry['text'] and entry['source'] != 'text_layer':
+            entry['text'], fixes = _thai(entry['text'])
+            if fixes:
+                entry['spelling_fixes'] = len(fixes)
         if not entry['text']:
             entry['warnings'].append('no_text_detected')
         pages.append(entry)
@@ -117,7 +121,27 @@ def extract_text(raw, engine='ocr', chunk_size=1000, chunk_overlap=150, chat=Non
         if not p['warnings']:
             p.pop('warnings')
     text = '\n\n'.join(p['text'] for p in pages if p['text'])
-    return {'mode': 'text', 'engine': engine, 'pages': pages, 'text': text,
-            'chunks': chunk(pages, chunk_size, chunk_overlap) if chunk_size else [],
-            'rotated_pages': [{'page': n, 'degrees': d} for n, d in turned] or None,
-            'chars': len(text), 'seconds': round(time.monotonic() - started, 2)}
+    out = {'mode': 'text', 'engine': engine, 'pages': pages, 'text': text,
+           'chunks': chunk(pages, chunk_size, chunk_overlap) if chunk_size and not raw_mode else [],
+           'rotated_pages': [{'page': n, 'degrees': d} for n, d in turned] or None,
+           'chars': len(text), 'seconds': round(time.monotonic() - started, 2)}
+    return as_raw(out) if raw_mode else out
+
+
+def as_raw(out):
+    """mode=raw_text: the same reading as mode=text without chunks, for callers that do not index into a vector store."""
+    out = dict(out, mode='raw_text')
+    out.pop('chunks', None)
+    return out
+
+
+def _thai(text):
+    """Dictionary spelling repair (app.v2_thai). A PDF text layer is what the file says, so it is left alone."""
+    if os.getenv('V2_THAI_FIX', '1') == '0':
+        return text, []
+    try:
+        from .v2_thai import fix_text
+        return fix_text(text)
+    except Exception:  # the unrepaired text stands
+        LOG.warning('thai spelling repair skipped', exc_info=True)
+        return text, []
