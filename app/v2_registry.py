@@ -106,7 +106,8 @@ def learn(client, rec, page, rows, changed=()):
     if iss:
         toks = {V.compact_id(t) for b in page.blocks for t in re.findall(r'[A-Z0-9-]{6,}', b.text)}
         for p, v in V.header_paths(rec):
-            if V.DOCNO_KEY.search(str(p[-1])) and isinstance(v, str) and V.compact_id(v) in toks and V.path_str(p) not in changed \
+            # OCR shows the number exactly: a proven reading, whichever rule set it
+            if V.DOCNO_KEY.search(str(p[-1])) and isinstance(v, str) and V.compact_id(v) in toks \
                     and (m := DOC_PREFIX.match(v.strip())):
                 _bump('prefixes', client, iss, m.group(1))
     from . import v2_validate as V
