@@ -153,12 +153,12 @@ class Queue:
               ORDER BY COALESCE((SELECT MAX(started) FROM jobs s WHERE s.digest=q.digest),0), rowid LIMIT 1''').fetchone()
             if head is None:return None
             c.execute("UPDATE jobs SET state='running',attempts=attempts+1,started=? WHERE id=?",(time.time(),head['id']))
-            r=c.execute('SELECT raw,params FROM jobs WHERE id=?',(head['id'],)).fetchone()
+            r=c.execute('SELECT raw,params,digest FROM jobs WHERE id=?',(head['id'],)).fetchone()
         self._hist('started',head['id'])
-        return head['id'],r['raw'],r['params']
+        return head['id'],r['raw'],r['params'],r['digest']
 
-    def run_claimed(self,job,raw,params_json):
-        try:self.run_job(job,raw,params_json)
+    def run_claimed(self,job,raw,params_json,client=None):
+        try:self.run_job(job,raw,params_json,client)
         finally:self.gate.release();self.wake.set()
 
     def _stage(self,job,stage):
@@ -169,11 +169,12 @@ class Queue:
             with self.db() as c:return c.execute('SELECT state FROM jobs WHERE id=?',(job,)).fetchone()['state']=='cancelling'
         except sqlite3.Error:return False
 
-    def run_job(self,job,raw,params_json):
+    def run_job(self,job,raw,params_json,client=None):
         r={'raw':raw,'params':params_json}
         from . import v2_metrics
         m=v2_metrics.begin(lambda stage:self._stage(job,stage))
         m.cancelled=lambda:self._cancelling(job)
+        m.client=client
         try:
             params=json.loads(r['params']) if r['params'] else None
             result=json.dumps(jsonable_encoder(self.process(r['raw'],params)));error=None;state='completed'

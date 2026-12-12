@@ -24,6 +24,7 @@ class JobMetrics:
         self.corrections = 0
         self.review_fields = 0
         self.cancelled = lambda: False
+        self.client = None  # API-key digest of the job owner (per-client data such as the customer registry)
 
     def stage(self, name):
         if self.on_stage:

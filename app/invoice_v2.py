@@ -636,6 +636,20 @@ def verified_extract(raw,shape,evidence,speed):
             existing=next((c for c in corrections if c['page']==n),None)
             if existing:existing['changes'].extend(changes)
             else:corrections.append({'page':n,'changes':changes})
+    from app import v2_registry
+    from app.v2_layout import group_rows
+    for n,(rec,page) in enumerate(zip(recs,pages),1):
+        changed={c['field'] for e in corrections if e['page']==n for c in e['changes']}
+        try:
+            v2_registry.learn(m.client,rec,page,group_rows(page.blocks),changed)
+            got=[];v2_registry.fill(m.client,rec,got)
+        except Exception:
+            logging.getLogger(__name__).warning('customer registry skipped',exc_info=True);got=[]
+        if got:
+            m.corrections+=len(got)
+            existing=next((c for c in corrections if c['page']==n),None)
+            if existing:existing['changes'].extend(got)
+            else:corrections.append({'page':n,'changes':got})
     for rec in recs:strip_hidden(rec,hidden)
     if hidden:
         corrections=[{'page':c['page'],'changes':[x for x in c['changes'] if HIDDEN_SELLER not in str(x.get('field'))]} for c in corrections]
