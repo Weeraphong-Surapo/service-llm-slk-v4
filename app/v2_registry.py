@@ -209,6 +209,29 @@ def _on_text(v, page):
 LOOKALIKE = str.maketrans({'T': 'I', '1': 'I', 'l': 'I', '|': 'I', '0': 'O'})
 
 
+def _prefix(client, issuer):
+    """The issuer's prefix. OCR also misreads I as T, so look-alike variants (IVB/TVB) are one prefix; the
+    invoice form (IV.., INV..) wins over its look-alike, as no Thai form numbers invoices TV..."""
+    path = _path()
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with _lock, closing(_db(path)) as c:
+            rows = c.execute('SELECT prefix, seen FROM prefixes WHERE client=? AND issuer=?', (client, issuer)).fetchall()
+    except sqlite3.Error:
+        return None
+    groups = {}
+    for p, n in rows:
+        groups.setdefault(p.translate(LOOKALIKE), []).append((p, n))
+    if not groups:
+        return None
+    key, members = max(groups.items(), key=lambda kv: sum(n for _, n in kv[1]))
+    if sum(n for _, n in members) * 3 < sum(n for _, n in rows) * 2:
+        return None
+    inv = [p for p, _ in members if re.match(r'I(NV|V)', p)]
+    return inv[0] if inv else max(members, key=lambda x: x[1])[0]
+
+
 def fix_prefix(client, rec, page, rows, changes):
     """A document number whose letter prefix differs from the issuer's usual prefix only by look-alike glyphs
     (TVB-4710020 for IVB...) takes that prefix, without the stray dash. Digits are never changed."""
@@ -217,7 +240,7 @@ def fix_prefix(client, rec, page, rows, changes):
     from . import v2_validate as V
     from .v2_exceptions import note
     iss = issuer_id(page, rows)
-    pre = _top('prefixes', 'prefix', client, iss) if iss else None
+    pre = _prefix(client, iss) if iss else None
     if not pre:
         return
     for p, v in list(V.header_paths(rec)):

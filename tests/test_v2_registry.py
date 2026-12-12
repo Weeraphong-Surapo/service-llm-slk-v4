@@ -74,3 +74,11 @@ def test_issuer_prefix_and_address_learned_then_applied(tmp_path, monkeypatch):
                                'buyer_name': 'บริษัท พงษ์จิตต์ จำกัด', 'buyer_address': '654 ถนนเพชรเกษม แขวงวัดท่าพระ เขตบางกอกใหญ่ กทม. 10600'}
     other = {'document': {'doc_no': 'SR4710020'}}
     R.fix_prefix('k', other, faded_pg, [], []); assert other['document']['doc_no'] == 'SR4710020'   # not a look-alike
+
+
+def test_prefix_variants_prefer_invoice_form(tmp_path, monkeypatch):
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    R._bump('prefixes', 'k', '0105535055271', 'TVB', 2); R._bump('prefixes', 'k', '0105535055271', 'IVB', 1)
+    assert R._prefix('k', '0105535055271') == 'IVB'
+    R._bump('prefixes', 'k', '0105530035778', 'SR', 3)
+    assert R._prefix('k', '0105530035778') == 'SR'
