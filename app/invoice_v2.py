@@ -555,7 +555,7 @@ def _run_one(raw,params):
                 task,schema=shape
                 # Pages the OCR cannot carry go through the full-page VLM path unchanged.
                 page_vlm=lambda png:extract_shaped(b'',task,schema,lambda _:iter([png]),transcribe,chat,include_evidence=True,fast=True,reader=False)
-                return extract_hybrid(raw,task,schema,chat,page_vlm,include_evidence=evidence)
+                return _enforce_all(extract_hybrid(raw,task,schema,chat,page_vlm,include_evidence=evidence),task)
             from app import v2_metrics
             v2_metrics.current().pipeline='vlm'
             if os.getenv('V2_OCR_VERIFY','0')!='1':
@@ -563,6 +563,26 @@ def _run_one(raw,params):
             return verified_extract(raw,shape,evidence,speed)
         except (ValueError,pymupdf.FileDataError,UnidentifiedImageError,Image.DecompressionBombError,OSError) as exc:raise HTTPException(422,'invalid_document') from exc
     return process_raw(raw,None,prompt,generic=True)
+
+
+def _enforce_all(out,task):
+    """The task's formats and the value sanity rules (app.v2_enforce) on an OCR-first result, as on the VLM path."""
+    if os.getenv('V2_ENFORCE_HYBRID','1')=='0':return out
+    from app.v2_enforce import enforce
+    env=out if isinstance(out,dict) and 'description_audit' in out else None
+    result=env['result'] if env else out
+    recs=result if isinstance(result,list) else [result]
+    notes=[]
+    for n,rec in enumerate(recs,1):
+        ch=enforce(rec,task)
+        if ch:notes.append({'page':n,'changes':ch})
+    if env is not None and notes:
+        by={c['page']:c for c in env.get('corrections') or []}
+        for x in notes:
+            if x['page'] in by:by[x['page']]['changes'].extend(x['changes'])
+            else:by[x['page']]=x
+        env['corrections']=[by[k] for k in sorted(by)]
+    return out
 
 
 def verified_extract(raw,shape,evidence,speed):

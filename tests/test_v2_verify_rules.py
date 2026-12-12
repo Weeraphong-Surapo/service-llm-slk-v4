@@ -126,7 +126,7 @@ def test_buyer_name_branch_word_is_reread_from_the_name_line():
     for wrong in ('บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด', 'สำนักงานใหญ่', 'เลขที่ 88/8 หมู่ที่ 12'):
         rec = {'document': {'buyer_name': 'สำนักงานใหญ่'}}
         verify(rec, _bm_page(), ('tax',), read=lambda b, w, bbox=None, schema=None, x=wrong: {'name': x})
-        assert rec['document']['buyer_name'] == 'สำนักงานใหญ่'
+        assert rec['document']['buyer_name'] is None   # a branch word is never a name: empty, as for unreadable
 
 
 def test_good_buyer_name_is_not_reread():
@@ -291,3 +291,21 @@ def test_buyer_id_equal_to_issuer_corner_id_is_replaced_or_cleared():
     assert rec['document']['buyer_tax_id'] is None
     rec = {'document': {'buyer_tax_id': '0105516001101'}}            # already the customer's: untouched
     verify(rec, _vpage(lines)); assert rec['document']['buyer_tax_id'] == '0105516001101'
+
+
+def test_label_number_glyphs_and_dates():
+    from app.v2_verify import _digit_glyphs, DATE_LIKE
+    assert _digit_glyphs('IVB471001S') == 'IVB4710015' and _digit_glyphs('IVB4710015') == 'IVB4710015' and _digit_glyphs('SO1234') == 'SO1234'
+    assert DATE_LIKE.match('21/10256') and not DATE_LIKE.match('IVB4710021')
+
+
+def test_issuer_name_as_buyer_is_cleared_when_not_reread():
+    from test_v2_validate_exceptions import _vpage
+    from app.v2_verify import fix_buyer_name
+    pg = _vpage([('บริษัท พงษ์เจริญศิลป์ บรรจุภัณฑ์ จำกัด', (200, 40, 800, 90), 0.9), ('ชื่อลูกค้า', (40, 300, 160, 340), 0.9),
+                 ('x', (10, 2700, 20, 2710), 0.9)])
+    rec = {'document': {'buyer_name': 'บริษัท พงษ์เจริญสิลป์ บรรจุภัณฑ์ จำกัด'}}
+    ch = []; fix_buyer_name(rec, pg, [], ch, lambda *a, **k: {'name': None})
+    assert rec['document']['buyer_name'] is None
+    rec = {'document': {'buyer_name': 'บริษัท พงษ์จิตต์ จำกัด'}}
+    fix_buyer_name(rec, pg, [], [], lambda *a, **k: {'name': None}); assert rec['document']['buyer_name'] == 'บริษัท พงษ์จิตต์ จำกัด'

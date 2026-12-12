@@ -318,13 +318,52 @@ def debtor(rec, task, changes):
             _set(node, path, nk, reg[tid], 'buyer_name_from_task_customer_list', changes)
 
 
+LOST_POINT = re.compile(r'^\s*(-?\d{1,3}(?:,\d{3})*),(\d{3})(\d{2})\s*$')      # 113,26699 -> 113,266.99
+DASH_CENTS = re.compile(r'^\s*(-?\d{1,3}(?:,\d{3})*|-?\d+)\s*\.\s*-\s*$')        # 7,169.- -> 7,169.00
+DOT_GROUPS = re.compile(r'^\s*(-?\d{1,3}(?:\.\d{3}){2,})\s*$')                    # 1.234.567 -> 1,234,567.00 (11.877 is ambiguous)
+
+
 def dotted_thousands(rec, task, changes):
-    """1.003.66 (dots as thousands separators) -> 1,003.66, or 1003.66 when the task strips separators."""
+    """Money printed or read with the wrong marks: 1.003.66 and 1.234.567 (dots as thousands separators), 113,26699
+    (lost decimal point), 7,169.- (dash for zero satang). A single dot group (11.877) could be 11.88 or 11,877: kept."""
     sep = '' if NO_COMMAS.search(task or '') else ','
     for path, node in _nodes(rec):
         for k, v in list(node.items()):
-            if isinstance(v, str) and isinstance(k, str) and AMOUNT_KEY.search(k) and (m := DOTTED.match(v)):
+            if not (isinstance(v, str) and isinstance(k, str) and AMOUNT_KEY.search(k)) or RATE_KEY.search(k):
+                continue
+            if m := DOTTED.match(v):
                 _set(node, path, k, m.group(1).replace('.', sep) + '.' + m.group(2), 'dots_as_thousands_separators', changes)
+            elif m := LOST_POINT.match(v):
+                _set(node, path, k, (m.group(1) + ',' + m.group(2)).replace(',', sep) + '.' + m.group(3), 'decimal_point_restored', changes)
+            elif m := DASH_CENTS.match(v):
+                _set(node, path, k, m.group(1).replace(',', sep) + '.00', 'dash_satang_as_zero', changes)
+            elif m := DOT_GROUPS.match(v):
+                _set(node, path, k, m.group(1).replace('.', sep) + '.00', 'dots_as_thousands_separators', changes)
+
+
+TAXNO_FIELD = re.compile(r'^tax_?(no|invoice_?no)$', re.I)
+DOCNO_FIELD = re.compile(r'^(doc|document|invoice|receipt)_?(no|number)$', re.I)
+TOTAL_KEY = re.compile(r'^(total|grand_?total|total_?amount|net_?total)$', re.I)
+
+
+def sanity(rec, changes):
+    """Values that cannot be what the field means: a tax-invoice number that is a 13-digit tax ID (beside a document
+    number), VAT equal to a non-zero total, a date with no day/month/year shape (e.g. "270")."""
+    for path, node in _nodes(rec):
+        keys = [k for k in node if isinstance(k, str)]
+        if any(DOCNO_FIELD.search(k) for k in keys):
+            for k in keys:
+                if TAXNO_FIELD.search(k) and isinstance(node[k], str) and _tax_ok(node[k]) and len(re.sub(r'\D', '', node[k])) == len(node[k].replace(' ', '').replace('-', '')):
+                    _set(node, path, k, None, 'tax_invoice_number_was_tax_id', changes)
+        tk = next((k for k in keys if TAXAMT_KEY.search(k)), None)
+        tot = next((k for k in keys if TOTAL_KEY.search(k)), None)
+        if tk and tot and (a := _dec(node.get(tk))) is not None and a > 0 and a == _dec(node.get(tot)):
+            _set(node, path, tk, None, 'vat_equal_to_total_cleared', changes)
+        for k in keys:
+            v = node[k]
+            if DATE_KEY.search(k) and isinstance(v, str) and v.strip() and not DMY.match(v) and not YMD.match(v) \
+                    and not re.search(r'\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{2,4}', v) and re.fullmatch(r'\s*\d{1,4}\s*', v):
+                _set(node, path, k, None, 'not_a_date_cleared', changes)
 
 
 def enforce(rec, task, hidden_item=None):
@@ -339,10 +378,11 @@ def enforce(rec, task, hidden_item=None):
         task_spelling(rec, task, changes)
     debtor(rec, task, changes)
     dotted_thousands(rec, task, changes)
+    sanity(rec, changes)
     plain_numbers(rec, changes)
     if NO_COMMAS.search(task or ''):
         strip_commas(rec, changes)
-    if GREGORIAN.search(task or '') and not re.search(r'ไม่(ต้อง)?แปลง|do\s+not\s+convert', task or '', re.I) and os.getenv('V2_ENFORCE_GREGORIAN', '1') != '0':
+    if GREGORIAN.search(task or '') and not re.search(r'ไม่(ต้อง)?แปลง|do\s+not\s+convert|ให้แอป\S{0,4}แปลงปี', task or '', re.I) and os.getenv('V2_ENFORCE_GREGORIAN', '1') != '0':
         gregorian(rec, changes)
     due_dates(rec, changes)
     line_vat(rec, changes)

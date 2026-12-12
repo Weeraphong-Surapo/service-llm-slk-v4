@@ -239,10 +239,19 @@ def fix_document_number(rec, page, rows, changes):
                     lab.append(head.group(1))
                 elif m and not V.NOT_DOC_LABEL.search(b.text) and i + 1 < len(r.blocks) and V.is_id_like(r.blocks[i + 1].text.strip()):
                     lab.append(r.blocks[i + 1].text.strip())
-        lab = [t for t in dict.fromkeys(lab) if re.search(r'\d{3}', t) and not V.tax_id_digits(t)]
+        lab = [_digit_glyphs(t) for t in dict.fromkeys(lab) if re.search(r'\d{3}', t) and not V.tax_id_digits(t) and not DATE_LIKE.match(t)]
         if len(lab) == 1 and V.compact_id(lab[0]) != V.compact_id(cur or ''):
             V.put(rec, p, lab[0])
             changes.append(note(V.path_str(p), cur, lab[0], 'document_number_from_ocr_label', 'ocr+rule'))
+
+
+DATE_LIKE = re.compile(r'^\s*\d{1,2}\s*[/.-]\s*\d{1,2}')
+
+
+def _digit_glyphs(t):
+    """IVB471001S -> IVB4710015: S/O/o read inside the digit run of a letters+digits number."""
+    m = re.fullmatch(r'([A-Z]{1,4}[-/]?)(\d{4,}[SOo]\d*)', t)
+    return m.group(1) + m.group(2).translate(str.maketrans('SOo', '500')) if m else t
 
 
 PO_VALUE = re.compile(r'^\s*P\.?\s?O\b|^\s*PO[-#]', re.I)
@@ -821,31 +830,56 @@ def fix_buyer_name(rec, page, rows, changes, read):
     for p, v in list(V.header_paths(rec)):
         if not BUYER_NAME_KEY.search(str(p[-1])) or not isinstance(v, str) or not v.strip():
             continue
-        clear = bool(BRANCH_ONLY.match(v.strip()) or ADDRESS_START.match(v) or (issuer and _sim(v, issuer) >= 0.8))
+        clear = bool(BRANCH_ONLY.match(v.strip()) or ADDRESS_START.match(v) or (issuer and _same_party(v, issuer)))
         old_sim = _on_page_text(v, page)
         if not clear and old_sim >= 0.6:
             continue
         labels = [b for b in page.blocks if NAME_LABEL.search(b.text) and b.bbox[0] < page.width * 0.6 and b.bbox[1] > page.height * 0.1]
         # OCR may miss the small name line with its label: the address label sits right below it.
         labels = labels or [b for b in page.blocks if ADDRESS_LABEL.match(b.text) and b.bbox[0] < page.width * 0.6 and b.bbox[1] > page.height * 0.1]
-        if not labels:
+        box = _customer_box(page)
+        if not labels and box is None:
+            if clear:
+                _clear_name(rec, p, v, changes)
             return
-        label = min(labels, key=lambda b: b.bbox[1])
+        label = min(labels, key=lambda b: b.bbox[1]) if labels else None
         from .v2_output_shape import object_shape
         r = read(None, 'ชื่อลูกค้า/ผู้ซื้อ (บริษัทหรือบุคคล) ที่พิมพ์ต่อจากป้าย «นามผู้ซื้อ» / SOLD TO / ชื่อลูกค้า ซึ่งอาจพิมพ์ตัวเล็กทับป้าย '
                           'ไม่ใช่คำว่า สำนักงานใหญ่ ไม่ใช่ที่อยู่ และไม่ใช่ชื่อบริษัทผู้ออกเอกสาร',
-                 bbox=_name_crop(page, label), schema=object_shape({'name': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}}))
+                 bbox=_name_crop(page, label) if label is not None else (box[0], box[1], box[2], box[1] + (box[3] - box[1]) * 0.4),
+                 schema=object_shape({'name': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}}))
         new = (r or {}).get('name') if isinstance(r, dict) else None
         if not isinstance(new, str):
+            if clear:
+                _clear_name(rec, p, v, changes)
             return
         new = re.sub(r'^\s*(นามผู้ซื้อ|ชื่อลูกค้า|ลูกค้า|sold\s*to)\s*[:：]?\s*', '', re.sub(r'\s+', ' ', new), flags=re.I).strip()
         if (PARTY_NAME.match(new) and not BRANCH_ONLY.match(new) and not ADDRESS_START.match(new)
-                and not (issuer and _sim(new, issuer) >= 0.8) and new != v
+                and not (issuer and _same_party(new, issuer)) and new != v
                 # The old value is certainly wrong (a branch word, an address, the issuer): a party name read from
                 # the name line replaces it. Otherwise the new reading must match the page better than the old one.
                 and (clear or _on_page_text(new, page) >= max(0.4, old_sim + 0.1))):
             V.put(rec, p, new)
             changes.append(note(V.path_str(p), v, new, 'buyer_name_crop_reread', 'vlm_candidate+rule'))
+        elif clear:
+            _clear_name(rec, p, v, changes)
+
+
+def _core(name):
+    return re.sub(r'บริษัท|บจก\.?|บมจ\.?|จำกัด|\(?มหาชน\)?|สำนักงานใหญ่|ห้างหุ้นส่วน(จำกัด|สามัญ)?|หจก\.?|co\.?,?\s*ltd\.?|\s|[.,()]', '', name or '', flags=re.I)
+
+
+def _same_party(a, b):
+    """Two readings of one company name (spelling noise allowed): the issuer's name in the buyer field."""
+    ca, cb = _core(a), _core(b)
+    return bool(ca and cb) and (_sim(a, b) >= 0.8 or _sim(ca, cb) >= 0.72)
+
+
+def _clear_name(rec, p, v, changes):
+    """A buyer name that is certainly wrong (the issuer's name, an address, a branch word) and could not be re-read
+    is left empty, as the task asks for unreadable fields."""
+    V.put(rec, p, None)
+    changes.append(note(V.path_str(p), v, None, 'buyer_name_not_a_customer_name_cleared', 'ocr+rule'))
 
 
 MASTER_CODE = re.compile(r'รหัส\S{0,12}\s*=\s*(ใช้)?\s*เลขประจำตัวผู้เสียภาษี|code\s*=\s*(the\s*)?(13-digit\s*)?tax\s*id', re.I)

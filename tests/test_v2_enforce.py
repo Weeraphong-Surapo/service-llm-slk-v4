@@ -106,3 +106,22 @@ def test_debtor_leaves_bad_checksum_unlisted_and_read_names():
     assert read['document'] == {'buyer_tax_id': '0105557056423', 'ar_code': 'X1', 'buyer_name': 'บริษัท อื่น จำกัด'}
     no_rule = {'document': {'buyer_tax_id': '0105557056423', 'ar_code': ''}}
     enforce(no_rule, 'อ่านใบกำกับ'); assert no_rule['document']['ar_code'] == ''
+
+
+def test_money_marks():
+    from app.v2_enforce import enforce
+    rec = {'document': {'subtotal': '113,26699', 'total_amount': '7,169.-', 'paid_amount': '1.234.567', 'tax_amount': '1,003.66', 'tax_rate': '7.000'}}
+    enforce(rec, 'x')
+    assert rec['document'] == {'subtotal': '113,266.99', 'total_amount': '7,169.00', 'paid_amount': '1,234,567.00', 'tax_amount': '1,003.66', 'tax_rate': '7'}
+
+
+def test_sanity_clears_impossible_values_only():
+    from app.v2_enforce import enforce
+    rec = {'document': {'doc_no': 'SR-1', 'tax_no': '0105535055271', 'doc_date': '270', 'tax_date': '18/02/2026',
+                        'tax_amount': '296285.59', 'total_amount': '296285.59'}}
+    enforce(rec, 'ส่งวันที่ตามที่พิมพ์ ให้แอปแปลงปี ลบ 543')
+    assert rec['document'] == {'doc_no': 'SR-1', 'tax_no': None, 'doc_date': None, 'tax_date': '18/02/2026', 'tax_amount': None, 'total_amount': '296285.59'}
+    ok = {'document': {'doc_no': 'R1', 'tax_no': 'R1', 'doc_date': '06/02/69', 'tax_amount': '0', 'total_amount': '10.00'}}
+    enforce(ok, 'ให้แอปแปลงปี ลบ 543'); assert ok['document']['doc_date'] == '06/02/69' and ok['document']['tax_amount'] == '0'
+    master = {'TaxNo': '0105535055271'}
+    enforce(master, ''); assert master['TaxNo'] == '0105535055271'
