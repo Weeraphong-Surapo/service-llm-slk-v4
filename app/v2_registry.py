@@ -80,6 +80,26 @@ def learn(client, rec, page, rows, changed=()):
             LOG.warning('customer registry write failed', exc_info=True)
 
 
+def learn_task(client, task):
+    """Customers the user lists in the task as NAME (13-digit tax ID) are the user's own registry entries."""
+    path = _path()
+    if not path or not client or not task:
+        return
+    from . import v2_validate as V
+    from .v2_enforce import REGISTRY
+    pairs = {(tid, _norm(n)) for n, tid in REGISTRY.findall(task) if V.valid_tax_id(tid)}
+    if not pairs:
+        return
+    try:
+        with _lock, closing(_db(path)) as c, c:
+            for tid, n in pairs:
+                # weight 3: a user-written name outranks a few machine readings, and keeps the same score on every repeat
+                c.execute('INSERT INTO names VALUES(?,?,?,3,?) ON CONFLICT(client,tax_id,name) DO UPDATE SET seen=MAX(seen,3), updated=excluded.updated',
+                          (client, tid, n, time.time()))
+    except sqlite3.Error:
+        LOG.warning('customer registry write failed', exc_info=True)
+
+
 def lookup(client, tax_id):
     path = _path()
     if not path or not client or not tax_id or not os.path.exists(path):
@@ -95,17 +115,24 @@ def lookup(client, tax_id):
     return rows[0][0]
 
 
-def fill(client, rec, changes):
-    """An empty buyer name next to a valid buyer tax ID takes the registry name for that ID."""
+def fill(client, rec, changes, page=None):
+    """A buyer name next to a valid buyer tax ID takes the registry name for that ID when it is empty, or when OCR
+    does not show it anywhere on the page (a guess at faded print). A name the page shows is never changed."""
     if not isinstance(rec, dict):
         return
     from . import v2_validate as V
     from .v2_exceptions import note
+    from .v2_verify import _core, _sim
+    def shown(x):  # how well the page shows the name, company words (บริษัท/จำกัด) left out
+        cx = _core(x)
+        return max((_sim(cx, _core(b.text)) for b in page.blocks), default=0.0) if cx and page is not None else 0.0
     for node, tk, nk, holder in _buyer_fields(rec):
         v = node.get(nk)
-        if isinstance(v, str) and v.strip():
-            continue
         name = lookup(client, V.tax_id_digits(node.get(tk)))
+        if not name or v == name:
+            continue
+        if isinstance(v, str) and v.strip() and (page is None or (shown(v) >= 0.6 and shown(v) >= shown(name))):
+            continue
         if name:
             node[nk] = name
             changes.append(note(V.path_str(holder + (nk,)), v, name, 'buyer_name_from_customer_registry', 'registry'))

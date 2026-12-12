@@ -39,3 +39,14 @@ def test_split_sightings_are_not_used(tmp_path, monkeypatch):
     assert R.lookup('k', '0105516001101') is None
     monkeypatch.setenv('V2_CUSTOMER_REGISTRY', '0')
     assert R.lookup('k', '0105516001101') is None
+
+
+def test_task_list_feeds_registry_and_replaces_unprinted_guess(tmp_path, monkeypatch):
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    R.learn_task('k', 'ลูกค้าประจำ เช่น บริษัท พงษ์จิตต์ จำกัด (0105516001101), บริษัท นำง่ายฮง จำกัด (0105557056423)')
+    pg = _vpage([('ชื่อลูกค้า', (40, 300, 160, 340), 0.9), ('บริษท พงษ์ธิตศ์ จำกัด', (200, 300, 600, 340), 0.6), ('x', (10, 2800, 20, 2810), 0.9)])
+    guess = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': 'บริษัท พงษ์ชัยศักดิ์ จำกัด'}}
+    R.fill('k', guess, [], pg); assert guess['document']['buyer_name'] == 'บริษัท พงษ์จิตต์ จำกัด'
+    pg2 = _vpage([('บริษัท สยามฟู้ดส์ จำกัด', (200, 300, 600, 340), 0.95), ('x', (10, 2800, 20, 2810), 0.9)])
+    printed = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': 'บริษัท สยามฟู้ดส์ จำกัด'}}
+    R.fill('k', printed, [], pg2); assert printed['document']['buyer_name'] == 'บริษัท สยามฟู้ดส์ จำกัด'

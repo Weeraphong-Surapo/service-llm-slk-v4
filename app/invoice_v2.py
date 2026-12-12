@@ -641,8 +641,9 @@ def verified_extract(raw,shape,evidence,speed):
     for n,(rec,page) in enumerate(zip(recs,pages),1):
         changed={c['field'] for e in corrections if e['page']==n for c in e['changes']}
         try:
+            if n==1:v2_registry.learn_task(m.client,shape[0])
             v2_registry.learn(m.client,rec,page,group_rows(page.blocks),changed)
-            got=[];v2_registry.fill(m.client,rec,got)
+            got=[];v2_registry.fill(m.client,rec,got,page)
         except Exception:
             logging.getLogger(__name__).warning('customer registry skipped',exc_info=True);got=[]
         if got:
