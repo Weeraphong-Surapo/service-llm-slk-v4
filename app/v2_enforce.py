@@ -369,6 +369,74 @@ def sanity(rec, changes):
                 _set(node, path, k, None, 'not_a_date_cleared', changes)
 
 
+LINE_QTY = re.compile(r'^(qty|quantity|จำนวน)$', re.I)
+LINE_PRICE = re.compile(r'^(price|unit_?price|ราคา(ต่อหน่วย)?)$', re.I)
+LINE_AMOUNT = re.compile(r'^(amount|line_?amount|จำนวนเงิน)$', re.I)
+SUM_KEY = re.compile(r'^sum_?of_?item_?amount$|^subtotal$|^items?_?total$', re.I)
+DOT3_QTY = re.compile(r'^\s*(\d{1,3})((?:\.\d{3})+)\s*$')
+CENT = Decimal('0.01')
+
+
+def _line_keys(lines):
+    first = lines[0]
+    get = lambda rx: next((k for k in first if isinstance(k, str) and rx.search(k)), None)
+    return get(LINE_QTY), get(LINE_PRICE), get(LINE_AMOUNT)
+
+
+def items_subtotal(rec):
+    """The header's sum of item amounts (or before-tax amount when the task has no separate sum)."""
+    h = _header(rec)
+    if h is None:
+        return None
+    _, head = h
+    k = next((k for k in head if isinstance(k, str) and SUM_KEY.search(k)), None) or next((k for k in head if isinstance(k, str) and BEFORE_KEY.search(k)), None)
+    disc = next((k for k in head if isinstance(k, str) and re.search(r'^discount(_amount)?$', k, re.I)), None)
+    if disc and (_dec(head.get(disc)) or 0) and not SUM_KEY.search(k or ''):
+        return None  # before-tax is after a discount: not the plain sum of lines
+    return _dec(head.get(k)) if k else None
+
+
+def line_arithmetic(rec, changes):
+    """Item rows checked with quantity x price = amount:
+    - a quantity like 4.729 whose dots are thousands separators (4729 x 14.00 = 66,206.00) loses them, when the
+      read value does not fit the amount and the dot-free one does;
+    - one line amount that disagrees with quantity x price takes that product, when it makes the lines add up to
+      the printed sum of items exactly (and they did not before). Its line before-tax amount follows."""
+    for lk, lines in list(rec.items()) if isinstance(rec, dict) else []:
+        if not (isinstance(lines, list) and lines and all(isinstance(x, dict) for x in lines)):
+            continue
+        qk, pk, ak = _line_keys(lines)
+        if not (qk and pk and ak):
+            continue
+        for i, x in enumerate(lines):
+            q, pr, am = x.get(qk), _dec(x.get(pk)), _dec(x.get(ak))
+            if isinstance(q, str) and (m := DOT3_QTY.match(q)) and pr and am is not None:
+                new = Decimal(m.group(1) + m.group(2).replace('.', ''))
+                if abs(Decimal(q.strip()) * pr - am) > CENT and abs(new * pr - am) <= CENT:
+                    _set(x, (lk, i), qk, str(new), 'quantity_dots_as_thousands_separators', changes)
+        sub = items_subtotal(rec)
+        if sub is None:
+            continue
+        amts = [_dec(x.get(ak)) for x in lines]
+        if any(a is None for a in amts) or abs(sum(amts) - sub) <= CENT:
+            continue
+        bad = []
+        for i, x in enumerate(lines):
+            q, pr = _dec(x.get(qk)), _dec(x.get(pk))
+            if q is not None and pr is not None and abs(q * pr - amts[i]) > CENT:
+                bad.append((i, (q * pr).quantize(CENT, ROUND_HALF_UP)))
+        if len(bad) != 1:
+            continue
+        i, fixed = bad[0]
+        if abs(sum(amts) - amts[i] + fixed - sub) > CENT:
+            continue
+        x = lines[i]; old = x[ak]
+        _set(x, (lk, i), ak, _fmt(old, fixed), 'line_amount_is_quantity_times_price', changes)
+        bk = next((k for k in x if isinstance(k, str) and BEFORE_KEY.search(k)), None)
+        if bk and _dec(x.get(bk)) == amts[i]:
+            _set(x, (lk, i), bk, _fmt(x[bk], fixed), 'line_amount_is_quantity_times_price', changes)
+
+
 def enforce(rec, task, hidden_item=None):
     """Apply the task's own formulas and formats to one page result in place; return the change notes."""
     changes = []
@@ -382,6 +450,8 @@ def enforce(rec, task, hidden_item=None):
     debtor(rec, task, changes)
     dotted_thousands(rec, task, changes)
     sanity(rec, changes)
+    if os.getenv('V2_LINE_ARITHMETIC', '1') != '0':
+        line_arithmetic(rec, changes)
     plain_numbers(rec, changes)
     if NO_COMMAS.search(task or ''):
         strip_commas(rec, changes)

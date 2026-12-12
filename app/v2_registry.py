@@ -284,14 +284,14 @@ def number_shape(client, issuer):
     return re.compile(re.escape(pre + lead) + r'\d{%d}' % (n - len(lead))), pre + lead
 
 
-def _enhanced(page, bbox):
-    """Grayscale, contrast-stretched, 3x crop: faint carbon-copy print gets dark strokes."""
+def _enhanced(page, bbox, scale=3):
+    """Grayscale, contrast-stretched, enlarged crop: faint carbon-copy print gets dark strokes."""
     import base64
     import io
     from PIL import Image, ImageOps
     with Image.open(io.BytesIO(page.image)) as im:
         r = ImageOps.autocontrast(im.convert('L').crop(tuple(int(v) for v in bbox)), cutoff=2)
-        r = r.resize((r.width * 3, r.height * 3), Image.LANCZOS)
+        r = r.resize((r.width * scale, r.height * scale), Image.LANCZOS)
         if max(r.size) > 1800:
             r.thumbnail((1800, 1800))
         buf = io.BytesIO(); r.convert('RGB').save(buf, format='PNG')
@@ -327,7 +327,9 @@ def fix_number_shape(client, rec, page, rows, changes, chat):
         import base64
         from .v2_ocr import crop
         got = None
-        for img in (base64.b64encode(crop(page, bbox, pad=0.1)).decode(), _enhanced(page, bbox)):
+        # plain, contrast-enhanced, then a tighter 4x crop of the value right of the label (faint carbon copies)
+        tight = (label.bbox[2] - 0.2 * h, label.bbox[1] - 0.3 * h, min(page.width, label.bbox[2] + 6 * h), label.bbox[3] + 0.6 * h)
+        for img in (base64.b64encode(crop(page, bbox, pad=0.1)).decode(), _enhanced(page, bbox), _enhanced(page, tight, 4)):
             try:
                 # JSON-schema call: a free-text image call can run to the 180 s timeout on this model
                 import json

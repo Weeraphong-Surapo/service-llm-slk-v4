@@ -125,3 +125,29 @@ def test_sanity_clears_impossible_values_only():
     enforce(ok, 'ให้แอปแปลงปี ลบ 543'); assert ok['document']['doc_date'] == '06/02/69' and ok['document']['tax_amount'] == '0'
     master = {'TaxNo': '0105535055271'}
     enforce(master, ''); assert master['TaxNo'] == '0105535055271'
+
+
+def test_line_arithmetic_quantity_dots_and_one_bad_amount():
+    from app.v2_enforce import enforce
+    rec = {'document': {'sum_of_item_amount': '136206.00', 'before_tax_amount': '136206.00', 'tax_amount': '9534.42'},
+           'items': [{'quantity': '4.729', 'price': '14.00', 'amount': '66206.00'}, {'quantity': '5.000', 'price': '14.00', 'amount': '70000.00'},
+                     {'quantity': '2.500', 'price': '100.00', 'amount': '250.00'}]}
+    rec['document']['sum_of_item_amount'] = '136456.00'
+    enforce(rec, 'x')
+    assert [i['quantity'] for i in rec['items']] == ['4729', '5000', '2.500']   # a real decimal quantity stays
+    rec = {'document': {'sum_of_item_amount': '16315.30', 'before_tax_amount': '16315.30', 'tax_amount': '1'},
+           'items': [{'quantity': '251', 'price': '14.20', 'amount': '3564.20'}, {'quantity': '219', 'price': '18.70', 'amount': '4093.30', 'before_tax_amount': '4093.30'},
+                     {'quantity': '1', 'price': '8655.80', 'amount': '8655.80'}]}
+    ch = enforce(rec, 'x')
+    assert rec['items'][1]['amount'] == '4095.30' and rec['items'][1]['before_tax_amount'] == '4095.30'
+    assert 'line_amount_is_quantity_times_price' in {c['reason'] for c in ch}
+
+
+def test_line_arithmetic_leaves_unproven_rows():
+    from app.v2_enforce import enforce
+    two_bad = {'document': {'sum_of_item_amount': '300.00', 'before_tax_amount': '300.00', 'tax_amount': '1'},
+               'items': [{'quantity': '1', 'price': '10.00', 'amount': '100.00'}, {'quantity': '1', 'price': '10.00', 'amount': '200.00'}]}
+    enforce(two_bad, 'x'); assert [i['amount'] for i in two_bad['items']] == ['100.00', '200.00']
+    no_fit = {'document': {'sum_of_item_amount': '999.00', 'before_tax_amount': '999.00', 'tax_amount': '1'},
+              'items': [{'quantity': '219', 'price': '18.70', 'amount': '4093.30'}]}
+    enforce(no_fit, 'x'); assert no_fit['items'][0]['amount'] == '4093.30'

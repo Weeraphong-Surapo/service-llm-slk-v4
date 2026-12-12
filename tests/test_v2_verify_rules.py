@@ -319,3 +319,27 @@ def test_issuer_with_ocr_noise_in_company_word():
     rec = {'document': {'buyer_name': 'บริษัท พงษ์เจริญศิลป์ บรรจุภัณฑ์ จำกัด'}}
     fix_buyer_name(rec, pg, [], [], lambda *a, **k: {'name': 'บริษัท พงษ์จิตต์ จำกัด'})
     assert rec['document']['buyer_name'] == 'บริษัท พงษ์จิตต์ จำกัด'
+
+
+def test_quantity_from_amount_only_when_printed():
+    from test_v2_validate_exceptions import _vpage
+    from app.v2_verify import fix_line_quantity
+    rec = {'document': {'sum_of_item_amount': '7506.00', 'tax_amount': '525.42', 'before_tax_amount': '7506.00'},
+           'items': [{'quantity': '1', 'price': '18.00', 'amount': '7506.00'}]}
+    ch = []; fix_line_quantity(rec, _vpage([('417', (600, 500, 640, 530), 0.8)]), ch)
+    assert rec['items'][0]['quantity'] == '417' and ch[0]['reason'] == 'quantity_is_amount_over_price_ocr'
+    rec['items'][0]['quantity'] = '1'
+    fix_line_quantity(rec, _vpage([('7,506.00', (800, 500, 900, 530), 0.8)]), [])
+    assert rec['items'][0]['quantity'] == '1'
+
+
+def test_empty_buyer_id_reread_from_customer_box():
+    from test_v2_validate_exceptions import _vpage
+    from app.v2_verify import reread_empty_buyer_id
+    pg = _vpage([('ชื่อลูกค้า', (40, 200, 160, 240), 0.9), ('0105535055271', (770, 150, 900, 200), 1.0), ('x', (10, 1390, 20, 1395), 0.9)])
+    rec = {'document': {'buyer_tax_id': None}}
+    reread_empty_buyer_id(rec, pg, [], [], lambda *a, **k: {'tax_id': '0125560015830'})
+    assert rec['document']['buyer_tax_id'] == '0125560015830'
+    for bad in ('0105535055271', '0125560015831'):           # issuer's id, bad check digit
+        rec = {'document': {'buyer_tax_id': None}}
+        reread_empty_buyer_id(rec, pg, [], [], lambda *a, b=bad, **k: {'tax_id': b}); assert rec['document']['buyer_tax_id'] is None

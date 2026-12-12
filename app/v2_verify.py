@@ -608,6 +608,8 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
         fix_tax_id_copied_from_task(rec, page, rows, changes, task)
         fix_buyer_id_is_issuer(rec, page, rows, changes, read)
         fix_tax_ids(rec, page, rows, changes)
+        if read and os.getenv('V2_BUYER_ID_REREAD', '1') != '0':
+            reread_empty_buyer_id(rec, page, rows, changes, read)
         fix_sides_by_buyer_box(rec, page, rows, changes)
         fix_same_id_both_parties(rec, page, rows, changes)
         fix_ar_code(rec, changes, page, rows)
@@ -633,6 +635,8 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
         fix_amounts(rec, page, rows, changes)
         fix_before_tax(rec, page, changes)
         fix_free_rows(rec, page, rows, changes)
+        if os.getenv('V2_LINE_QTY', '1') != '0':
+            fix_line_quantity(rec, page, changes)
     return changes
 
 
@@ -1298,3 +1302,54 @@ def fix_buyer_id_is_issuer(rec, page, rows, changes, read=None):
         if V.tax_id_digits(node[k]) == cur:
             node[k] = new or ''
             changes.append(note(V.path_str(holder + (k,)), cur, node[k], 'ar_code_follows_buyer_tax_id', 'rule'))
+
+
+def reread_empty_buyer_id(rec, page, rows, changes, read):
+    """An empty buyer tax ID while the page has a customer box: re-read the box (zoomed crop, JSON answer). Accepted
+    only with a valid check digit and when it is not the issuer's ID or the seller's."""
+    bp = _party_paths(rec).get('buyer')
+    if bp is None or V.tax_id_digits(V.get(rec, bp)) or V.get(rec, bp) not in (None, ''):
+        return
+    box = _customer_box(page)
+    if box is None:
+        return
+    others = {V.tax_id_digits(v) for p, v in V.header_paths(rec) if V.TAXID_KEY.search(str(p[-1])) and p != bp} - {None}
+    others |= {d for d, b, _ in ocr_tax_ids(page, rows) if not _inside(b, box) and b.bbox[1] < page.height * 0.25}
+    from .v2_output_shape import object_shape
+    r = read(None, 'tax_id = เลขประจำตัวผู้เสียภาษี 13 หลักของลูกค้าในกรอบนี้ (บรรทัดท้ายของชื่อและที่อยู่ลูกค้า) ตามที่พิมพ์', bbox=box,
+             schema=object_shape({'tax_id': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}}))
+    got = re.sub(r'\D', '', (r or {}).get('tax_id') or '') if isinstance(r, dict) else ''
+    if V.valid_tax_id(got) and got not in others:
+        old = V.get(rec, bp); V.put(rec, bp, got)
+        changes.append(note(V.path_str(bp), old, got, 'buyer_tax_id_crop_reread_customer_box', 'vlm_candidate+rule'))
+
+
+def fix_line_quantity(rec, page, changes):
+    """A line whose quantity x price disagrees with its amount, while all line amounts add up to the printed sum of
+    items (so the amounts are right), takes amount / price as its quantity when that is a whole number OCR shows
+    on the page (7,506.00 / 18.00 = 417, printed «417»). Otherwise nothing changes: price or quantity could be the
+    misread one."""
+    from .v2_enforce import _line_keys, items_subtotal, _dec, CENT
+    sub = items_subtotal(rec)
+    if sub is None:
+        return
+    printed = {t.replace(',', '') for b in page.blocks for t in re.findall(r'(?<![\d.,])\d{1,3}(?:,\d{3})*(?![\d.,])', b.text)}
+    for lk, lines in list(rec.items()):
+        if not (isinstance(lines, list) and lines and all(isinstance(x, dict) for x in lines)):
+            continue
+        qk, pk, ak = _line_keys(lines)
+        if not (qk and pk and ak):
+            continue
+        amts = [_dec(x.get(ak)) for x in lines]
+        if any(a is None for a in amts) or abs(sum(amts) - sub) > CENT:
+            continue
+        for i, x in enumerate(lines):
+            q, pr = _dec(x.get(qk)), _dec(x.get(pk))
+            if q is None or not pr or abs(q * pr - amts[i]) <= CENT:
+                continue
+            n = amts[i] / pr
+            if n != n.to_integral() or n <= 0 or str(int(n)) not in printed:
+                continue
+            old = x[qk]; new = str(int(n)) if isinstance(old, str) else int(n)
+            x[qk] = new
+            changes.append(note(f'{lk}[{i}].{qk}', old, new, 'quantity_is_amount_over_price_ocr', 'ocr+rule'))
