@@ -830,7 +830,8 @@ def fix_buyer_name(rec, page, rows, changes, read):
     for p, v in list(V.header_paths(rec)):
         if not BUYER_NAME_KEY.search(str(p[-1])) or not isinstance(v, str) or not v.strip():
             continue
-        clear = bool(BRANCH_ONLY.match(v.strip()) or ADDRESS_START.match(v) or (issuer and _same_party(v, issuer)))
+        issuers = _issuer_names(page) or ([issuer] if issuer else [])
+        clear = bool(BRANCH_ONLY.match(v.strip()) or ADDRESS_START.match(v) or any(_same_party(v, x) for x in issuers))
         old_sim = _on_page_text(v, page)
         if not clear and old_sim >= 0.6:
             continue
@@ -855,7 +856,7 @@ def fix_buyer_name(rec, page, rows, changes, read):
             return
         new = re.sub(r'^\s*(นามผู้ซื้อ|ชื่อลูกค้า|ลูกค้า|sold\s*to)\s*[:：]?\s*', '', re.sub(r'\s+', ' ', new), flags=re.I).strip()
         if (PARTY_NAME.match(new) and not BRANCH_ONLY.match(new) and not ADDRESS_START.match(new)
-                and not (issuer and _same_party(new, issuer)) and new != v
+                and not any(_same_party(new, x) for x in issuers) and new != v
                 # The old value is certainly wrong (a branch word, an address, the issuer): a party name read from
                 # the name line replaces it. Otherwise the new reading must match the page better than the old one.
                 and (clear or _on_page_text(new, page) >= max(0.4, old_sim + 0.1))):
@@ -863,6 +864,16 @@ def fix_buyer_name(rec, page, rows, changes, read):
             changes.append(note(V.path_str(p), v, new, 'buyer_name_crop_reread', 'vlm_candidate+rule'))
         elif clear:
             _clear_name(rec, p, v, changes)
+
+
+ISSUER_LIKE = re.compile(r'บ.?ิ?ษ.?ั?ท|จำกัด|ห้างหุ้นส่วน|co\.?,?\s*ltd|limited|company', re.I)
+
+
+def _issuer_names(page):
+    """Every company-name line in the page header (top fifth, outside the customer box), OCR spelling noise allowed."""
+    box = _customer_box(page)
+    return [b.text for b in page.blocks if b.bbox[3] <= page.height * 0.2 and ISSUER_LIKE.search(b.text)
+            and not (box and _inside(b, box)) and not NAME_LABEL.search(b.text)]
 
 
 def _core(name):

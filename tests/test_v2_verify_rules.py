@@ -309,3 +309,13 @@ def test_issuer_name_as_buyer_is_cleared_when_not_reread():
     assert rec['document']['buyer_name'] is None
     rec = {'document': {'buyer_name': 'บริษัท พงษ์จิตต์ จำกัด'}}
     fix_buyer_name(rec, pg, [], [], lambda *a, **k: {'name': None}); assert rec['document']['buyer_name'] == 'บริษัท พงษ์จิตต์ จำกัด'
+
+
+def test_issuer_with_ocr_noise_in_company_word():
+    from test_v2_validate_exceptions import _vpage
+    from app.v2_verify import fix_buyer_name
+    pg = _vpage([('บธิษัท พงษ์เจริญศิลป์ บรรจุภัณฑ์ จำกัด', (330, 68, 1300, 150), 0.9), ('PONGCHAROENSLIP INTERPACK CO.LTD.', (334, 145, 1287, 206), 0.9),
+                 ('ซื่อลูกค้า', (55, 378, 180, 437), 0.9), ('บริษท พงษ์ธิตศ์ จำกัด', (212, 395, 543, 464), 0.8), ('x', (10, 2800, 20, 2810), 0.9)])
+    rec = {'document': {'buyer_name': 'บริษัท พงษ์เจริญศิลป์ บรรจุภัณฑ์ จำกัด'}}
+    fix_buyer_name(rec, pg, [], [], lambda *a, **k: {'name': 'บริษัท พงษ์จิตต์ จำกัด'})
+    assert rec['document']['buyer_name'] == 'บริษัท พงษ์จิตต์ จำกัด'
