@@ -437,6 +437,29 @@ def line_arithmetic(rec, changes):
             _set(x, (lk, i), bk, _fmt(x[bk], fixed), 'line_amount_is_quantity_times_price', changes)
 
 
+TAXNO_RULE = re.compile(r'TaxNo\s*/\s*TaxDate\s*:?.{0,120}?=\s*DocNo\s*/\s*DocDate|TaxNo\s*=\s*DocNo|tax_no\s*=\s*doc_no', re.I | re.S)
+
+
+def sync_tax_no(rec, task, changes):
+    """The task says TaxNo/TaxDate = DocNo/DocDate (cash bills, tax invoices). When the record already carries that
+    decision (tax date filled and equal to the document date) but the tax-invoice number is empty, it is the
+    document number: an empty TaxNo next to a filled TaxDate is a lost value, not a credit sale."""
+    if not TAXNO_RULE.search(task or ''):
+        return
+    for path, node in _nodes(rec):
+        keys = [k for k in node if isinstance(k, str)]
+        dk = next((k for k in keys if DOCNO_FIELD.search(k)), None)
+        tk = next((k for k in keys if TAXNO_FIELD.search(k)), None)
+        tdk = next((k for k in keys if re.fullmatch(r'tax_?date', k, re.I)), None)
+        ddk = next((k for k in keys if DOC_DATE_KEY.search(k)), None)
+        if not (dk and tk and tdk and ddk):
+            continue
+        doc, tax, td, dd = node.get(dk), node.get(tk), node.get(tdk), node.get(ddk)
+        if isinstance(doc, str) and doc.strip() and not (isinstance(tax, str) and tax.strip()) \
+                and isinstance(td, str) and td.strip() and td == dd:
+            _set(node, path, tk, doc, 'tax_invoice_number_is_document_number_by_task', changes)
+
+
 def enforce(rec, task, hidden_item=None):
     """Apply the task's own formulas and formats to one page result in place; return the change notes."""
     changes = []
@@ -452,6 +475,8 @@ def enforce(rec, task, hidden_item=None):
     sanity(rec, changes)
     if os.getenv('V2_LINE_ARITHMETIC', '1') != '0':
         line_arithmetic(rec, changes)
+    if os.getenv('V2_SYNC_TAXNO', '1') != '0':
+        sync_tax_no(rec, task, changes)
     plain_numbers(rec, changes)
     if NO_COMMAS.search(task or ''):
         strip_commas(rec, changes)

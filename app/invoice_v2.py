@@ -646,6 +646,9 @@ def verified_extract(raw,shape,evidence,speed):
             got=[];v2_registry.fill(m.client,rec,got,page)
             v2_registry.fix_prefix(m.client,rec,page,group_rows(page.blocks),got)
             if os.getenv('V2_NUMBER_SHAPE','1')!='0':v2_registry.fix_number_shape(m.client,rec,page,group_rows(page.blocks),got,chat)
+            if got and os.getenv('V2_SYNC_TAXNO','1')!='0':
+                from app.v2_enforce import sync_tax_no
+                sync_tax_no(rec,shape[0],got)  # a document number filled just now carries over to an empty TaxNo
         except Exception:
             logging.getLogger(__name__).warning('customer registry skipped',exc_info=True);got=[]
         if got:

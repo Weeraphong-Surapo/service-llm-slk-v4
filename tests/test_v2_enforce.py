@@ -151,3 +151,15 @@ def test_line_arithmetic_leaves_unproven_rows():
     no_fit = {'document': {'sum_of_item_amount': '999.00', 'before_tax_amount': '999.00', 'tax_amount': '1'},
               'items': [{'quantity': '219', 'price': '18.70', 'amount': '4093.30'}]}
     enforce(no_fit, 'x'); assert no_fit['items'][0]['amount'] == '4093.30'
+
+
+def test_tax_no_follows_doc_no_when_task_says_so():
+    from app.v2_enforce import enforce
+    task = '- TaxNo/TaxDate: ไม่มีเครดิต (เงินสด)+หรือเป็นใบ TAX Invoice ใส่ = DocNo/DocDate; มีเครดิต เว้นว่างทั้งคู่'
+    rec = {'document': {'doc_no': 'IVB4710002', 'doc_date': '01/10/2569', 'tax_no': None, 'tax_date': '01/10/2569'}}
+    ch = enforce(rec, task)
+    assert rec['document']['tax_no'] == 'IVB4710002' and 'tax_invoice_number_is_document_number_by_task' in {c['reason'] for c in ch}
+    credit = {'document': {'doc_no': 'IVB4710003', 'doc_date': '01/10/2569', 'tax_no': None, 'tax_date': None}}
+    enforce(credit, task); assert credit['document']['tax_no'] is None        # credit sale left empty on purpose
+    other = {'document': {'doc_no': 'IVB4710002', 'doc_date': '01/10/2569', 'tax_no': None, 'tax_date': '01/10/2569'}}
+    enforce(other, 'อ่านใบกำกับ'); assert other['document']['tax_no'] is None   # no such rule in the task
