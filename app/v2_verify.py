@@ -735,29 +735,76 @@ def fix_same_id_both_parties(rec, page, rows, changes):
         changes.append(note(V.path_str(paths['buyer']), old, y, 'buyer_tax_id_was_the_seller_id', 'ocr+rule'))
 
 
+DOCNO_LABEL = re.compile(r'^(เลขที่|no\.?|เลขที|เลขท)$', re.I)
+
+
+def docno_box(page):
+    """The cell of the printed «เลขที่»/NO. label and the value beside or below it, as a bbox; None without such a label.
+    Only labels in the right half and top third count (where Thai forms print the number); the box is the label row
+    widened to the page edge, so the seller's tax id box above and the date box below stay out of the crop."""
+    labels = [b for b in page.blocks if DOCNO_LABEL.fullmatch(b.text.strip())
+              and b.bbox[0] > page.width * 0.45 and b.bbox[3] < page.height * 0.32]
+    if not labels:
+        return None
+    x0 = min(b.bbox[0] for b in labels)
+    y0 = min(b.bbox[1] for b in labels)
+    y1 = max(b.bbox[3] for b in labels)
+    return (max(0, x0 - page.width * 0.01), max(0, y0 - page.height * 0.012), page.width, y1 + page.height * 0.012)
+
+
+_I_LIKE = str.maketrans({'T': 'I', 'l': 'I', '|': 'I'})
+
+
+def _printed_nearby(value, page, box, slack=3):
+    """The value is what OCR read in the header cell, give or take the glyphs it misreads on faint print: some OCR block
+    inside the box is within `slack` edits of it (IVB-710008 for IVB4710008). Needs a letter prefix and a long digit run,
+    so a short or bare-digit value cannot match by chance. I, T and l count as one glyph, as faint print makes them one."""
+    v = V.compact_id(value).translate(_I_LIKE)
+    if len(v) < 8 or not re.match(r'^[A-Za-zก-ฮ]{1,4}', v) or len(re.findall(r'\d', v)) < 5:
+        return False
+    for b in page.blocks:
+        cx, cy = (b.bbox[0] + b.bbox[2]) / 2, (b.bbox[1] + b.bbox[3]) / 2
+        if box[0] <= cx <= box[2] and box[1] <= cy <= box[3]:
+            t = V.compact_id(b.text).translate(_I_LIKE)
+            if len(t) >= 6 and V.edit_distance(v, t) <= slack:
+                return True
+    return False
+
+
 def refill_document_number(rec, page, rows, changes, read, task=''):
     """A document number that is empty, or was cleared because the VLM put a tax id there, is re-read from a crop of the page header
     (book number and number, the right half and top third, where Thai forms print «เล่มที่»/«เลขที่»).
     Accepted only when every part of the reading is printed on the page per OCR and it is not a tax id.
-    Tax-invoice numbers cleared for the same reason take the same value (the VLM had meant to fill them)."""
+    Tax-invoice numbers cleared for the same reason take the same value (the VLM had meant to fill them).
+    The first read is a tight crop of the «เลขที่»/NO. cell, which keeps the seller's tax id out of the picture; faint carbon-copy
+    print that OCR misreads by a glyph or two is accepted when the OCR block in that cell is close to the reading."""
     cleared = [c['field'] for c in changes if c.get('reason') == 'number_field_was_tax_id']
     targets = [p for p, v in V.header_paths(rec) if V.DOCNO_KEY.search(str(p[-1]))
                and (V.path_str(p) in cleared or v is None or (isinstance(v, str) and not v.strip()))]
     if not targets or read is None:
         return
     from .v2_output_shape import object_shape
-    sub = object_shape({'book_no': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}, 'number': {'anyOf': [{'type': 'string'}, {'type': 'null'}]}})
-    bbox = (page.width * 0.45, 0, page.width, page.height * 0.32)
-    r = read(None, 'เลขที่ของเอกสารนี้ในหัวกระดาษ: book_no คือค่าหลังป้าย «เล่มที่» (ถ้าไม่มีให้ null) number คือค่าหลังป้าย «เลขที่» / No. '
-                   'ไม่ใช่เลขประจำตัวผู้เสียภาษี 13 หลัก ไม่ใช่วันที่ และไม่ใช่เลขใบสั่งซื้อ', bbox=bbox, schema=sub) or {}
-    if not isinstance(r, dict):
-        r = {}
-    num = (r.get('number') or '').strip() if isinstance(r.get('number'), str) else ''
-    book = (r.get('book_no') or '').strip() if isinstance(r.get('book_no'), str) else ''
-    if not num or len(re.sub(r'\D', '', num)) >= 13 or not re.search(r'\d', num) or V.DATE.fullmatch(num):
-        return
-    value = f'{book}/{num}' if book and 'เล่มที่' in (task or '') else num
-    if not _on_page(value, page):
+    opt = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
+    wide = (page.width * 0.45, 0, page.width, page.height * 0.32)
+    cell = docno_box(page)
+    value = ''
+    attempts = ([(cell, object_shape({'number': opt}), 'ค่าในช่องหลังป้าย «เลขที่» / No. ของเอกสารนี้ (ตัวอักษรนำหน้าและตัวเลขทั้งหมด) ไม่ใช่เลขประจำตัวผู้เสียภาษี 13 หลัก ไม่ใช่วันที่ และไม่ใช่เลขใบสั่งซื้อ')] if cell else []) \
+        + [(wide, object_shape({'book_no': opt, 'number': opt}),
+            'เลขที่ของเอกสารนี้ในหัวกระดาษ: book_no คือค่าหลังป้าย «เล่มที่» (ถ้าไม่มีให้ null) number คือค่าหลังป้าย «เลขที่» / No. '
+            'ไม่ใช่เลขประจำตัวผู้เสียภาษี 13 หลัก ไม่ใช่วันที่ และไม่ใช่เลขใบสั่งซื้อ')]
+    for bbox, sub, ask in attempts:
+        r = read(None, ask, bbox=bbox, schema=sub) or {}
+        if not isinstance(r, dict):
+            r = {}
+        num = (r.get('number') or '').strip() if isinstance(r.get('number'), str) else ''
+        book = (r.get('book_no') or '').strip() if isinstance(r.get('book_no'), str) else ''
+        if not num or len(re.sub(r'\D', '', num)) >= 13 or not re.search(r'\d', num) or V.DATE.fullmatch(num):
+            continue
+        cand = f'{book}/{num}' if book and 'เล่มที่' in (task or '') else num
+        if _on_page(cand, page) or (bbox is cell and _printed_nearby(cand, page, cell)):
+            value = cand
+            break
+    if not value:
         return
     for p in targets:
         V.put(rec, p, value)
