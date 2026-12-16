@@ -159,6 +159,34 @@ def due_dates(rec, changes):
         _set(node, path, keys['due'], due, 'due_date_is_document_date_plus_credit_days', changes)
 
 
+def fill_line_before_tax(lines, lk, bk, head, changes):
+    """Lines whose before-tax amount was not read take their amount less the line discount (the tax-exclusive rule),
+    so that their VAT and net can follow. Only when every line has an amount and the bases add up to the printed
+    before-tax amount to the cent: a misread line never gets a base made up to fit."""
+    if all(_dec(x.get(bk)) is not None for x in lines):
+        return
+    ak = next((k for k in lines[0] if isinstance(k, str) and LINE_AMOUNT.search(k)), None)
+    dk = next((k for k in lines[0] if isinstance(k, str) and re.search(r'^discount(_amount)?$', k, re.I)), None)
+    hk = next((k for k in head if isinstance(k, str) and BEFORE_KEY.search(k)), None)
+    target = _dec(head.get(hk)) if hk else None
+    if not ak or target is None:
+        return
+    bases = []
+    for x in lines:
+        b = _dec(x.get(bk))
+        if b is None:
+            a = _dec(x.get(ak))
+            if a is None:
+                return
+            b = a - ((_dec(x.get(dk)) or Decimal(0)) if dk else Decimal(0))
+        bases.append(b)
+    if abs(sum(bases) - target) > CENT:
+        return
+    for i, x in enumerate(lines):
+        if _dec(x.get(bk)) is None:
+            _set(x, (lk, i), bk, _fmt(x[ak], bases[i]) if isinstance(x[ak], str) else f'{bases[i]:.2f}', 'line_before_tax_is_amount_less_discount', changes)
+
+
 def line_vat(rec, changes):
     """Per-line VAT and net amounts from the line's before-tax amount, adding up to the printed VAT."""
     header = _header(rec)
@@ -174,6 +202,7 @@ def line_vat(rec, changes):
         keys = {n: next((k for k in lines[0] if rx.search(k)), None) for n, rx in (('before', BEFORE_KEY), ('tax', TAXAMT_KEY), ('net', NET_KEY))}
         if not all(keys.values()):
             continue
+        fill_line_before_tax(lines, lk, keys['before'], head, changes)
         bases = [_dec(x.get(keys['before'])) for x in lines]
         if any(b is None for b in bases):
             continue

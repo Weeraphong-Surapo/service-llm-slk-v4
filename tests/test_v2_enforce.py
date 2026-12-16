@@ -52,6 +52,43 @@ def test_line_vat_skipped_when_lines_and_vat_disagree():
     assert rec['items'][0] == {'before_tax_amount': '1000.00', 'tax_amount': '70.00', 'net_amount': '1070.00'}
 
 
+def _bare(amount, discount=None):
+    return {'name': 'x', 'amount': amount, 'discount_amount': discount, 'before_tax_amount': None, 'tax_amount': None, 'net_amount': None}
+
+
+def test_line_amounts_follow_when_the_lines_came_without_before_tax():
+    rec = {'document': doc(before_tax_amount='36959.50', tax_amount='2587.17', total_amount='39546.67'),
+           'items': [_bare(a) for a in ('3120.00', '2772.00', '8749.50', '10584.00', '4066.00', '7668.00')]}
+    enforce(rec, '')
+    items = rec['items']
+    assert [x['before_tax_amount'] for x in items] == ['3120.00', '2772.00', '8749.50', '10584.00', '4066.00', '7668.00']
+    assert round(sum(float(x['tax_amount']) for x in items), 2) == 2587.17
+    assert round(sum(float(x['net_amount']) for x in items), 2) == 39546.67
+    assert all(abs(float(x['net_amount']) - float(x['before_tax_amount']) - float(x['tax_amount'])) < 1e-9 for x in items)
+
+
+def test_line_before_tax_less_the_line_discount():
+    rec = {'document': doc(before_tax_amount='900.00', tax_amount='63.00', total_amount='963.00'), 'items': [_bare('1000.00', '100.00')]}
+    enforce(rec, '')
+    assert rec['items'][0] == {'name': 'x', 'amount': '1000.00', 'discount_amount': '100.00', 'before_tax_amount': '900.00', 'tax_amount': '63.00', 'net_amount': '963.00'}
+
+
+def test_no_line_base_is_made_up_when_lines_do_not_add_up_to_the_header():
+    for header, lines in (('2000.00', [_bare('1000.00')]),                        # lines short of the printed before-tax
+                          ('1000.00', [_bare('600.00'), _bare(None)]),            # a line without an amount
+                          ('1000.00', [_bare('600.00'), _bare('beaucoup')])):     # an unreadable amount
+        rec = {'document': doc(before_tax_amount=header, tax_amount='70.00'), 'items': lines}
+        enforce(rec, '')
+        assert all(x['before_tax_amount'] is None and x['tax_amount'] is None and x['net_amount'] is None for x in rec['items'])
+
+
+def test_read_line_amounts_are_kept_and_only_the_missing_ones_filled():
+    lines = [{'name': 'a', 'amount': '600.00', 'discount_amount': None, 'before_tax_amount': '600.00', 'tax_amount': None, 'net_amount': None}, _bare('400.00')]
+    rec = {'document': doc(before_tax_amount='1000.00', tax_amount='70.00', total_amount='1070.00'), 'items': lines}
+    enforce(rec, '')
+    assert [x['before_tax_amount'] for x in rec['items']] == ['600.00', '400.00'] and rec['items'][1]['net_amount'] == '428.00'
+
+
 def test_hidden_item_description_fills_only_empty_names():
     s = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
     schema = object_shape({'document': object_shape({'doc_no': s}),
