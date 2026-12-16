@@ -60,3 +60,31 @@ def test_short_value_never_matches_loosely():
     page, rec, ch = _vpage(CELL_PAGE, width=2000, height=2900), _rec(), []
     refill_document_number(rec, page, [], ch, _reader({'number': 'IV47'}, []), '')
     assert rec['document']['doc_no'] is None
+
+
+def _page_with(ocr_text, conf):
+    lines = [x for x in CELL_PAGE if x[0] != 'IVE47100M']
+    lines.insert(3, (ocr_text, (1650, 430, 1900, 470), conf))
+    return _vpage(lines, width=2000, height=2900)
+
+
+def test_digit_conflict_takes_a_confident_ocr_reading():
+    # The VLM read a 4 as 1 (IVB-1710004); OCR read the cell as IVB4710004 with confidence 0.89.
+    page, rec, ch = _page_with('IVB4710004', 0.89), _rec(), []
+    refill_document_number(rec, page, [], ch, _reader({'number': 'IVB-1710004'}, []), '')
+    assert rec['document']['doc_no'] == 'IVB4710004'
+
+
+def test_digit_conflict_with_unsure_ocr_leaves_the_field_empty():
+    page, rec, ch = _page_with('IVB4710004', 0.6), _rec(), []
+    refill_document_number(rec, page, [], ch, _reader({'number': 'IVB-1710004'}, []), '')
+    assert rec['document']['doc_no'] is None and ch == []
+
+
+def test_agreeing_reading_and_faint_print_with_other_length_keep_the_vlm_value():
+    page, rec = _page_with('IVB4710004', 0.89), _rec()
+    refill_document_number(rec, page, [], [], _reader({'number': 'IVB-4710004'}, []), '')
+    assert rec['document']['doc_no'] == 'IVB-4710004'
+    page, rec = _page_with('IVB-710008', 0.7), _rec()          # OCR dropped a digit: different length, so the VLM stands
+    refill_document_number(rec, page, [], [], _reader({'number': 'TVB-4710008'}, []), '')
+    assert rec['document']['doc_no'] == 'TVB-4710008'

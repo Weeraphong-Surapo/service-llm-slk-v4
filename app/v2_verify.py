@@ -755,20 +755,30 @@ def docno_box(page):
 _I_LIKE = str.maketrans({'T': 'I', 'l': 'I', '|': 'I'})
 
 
-def _printed_nearby(value, page, box, slack=3):
-    """The value is what OCR read in the header cell, give or take the glyphs it misreads on faint print: some OCR block
-    inside the box is within `slack` edits of it (IVB-710008 for IVB4710008). Needs a letter prefix and a long digit run,
-    so a short or bare-digit value cannot match by chance. I, T and l count as one glyph, as faint print makes them one."""
+def _cell_block(value, page, box, slack=3):
+    """The OCR block in the header cell that reads like the value, give or take the glyphs it misreads on faint print
+    (IVB-710008 for IVB4710008): within `slack` edits, I, T and l counted as one glyph. None unless the value has a
+    letter prefix and a long digit run, so a short or bare-digit value cannot match by chance."""
     v = V.compact_id(value).translate(_I_LIKE)
     if len(v) < 8 or not re.match(r'^[A-Za-zก-ฮ]{1,4}', v) or len(re.findall(r'\d', v)) < 5:
-        return False
+        return None
+    best = None
     for b in page.blocks:
         cx, cy = (b.bbox[0] + b.bbox[2]) / 2, (b.bbox[1] + b.bbox[3]) / 2
         if box[0] <= cx <= box[2] and box[1] <= cy <= box[3]:
             t = V.compact_id(b.text).translate(_I_LIKE)
-            if len(t) >= 6 and V.edit_distance(v, t) <= slack:
-                return True
-    return False
+            d = V.edit_distance(v, t) if len(t) >= 6 else None
+            if d is not None and d <= slack and (best is None or d < best[0]):
+                best = (d, b)
+    return best[1] if best else None
+
+
+def _digits_disagree(value, block):
+    """OCR and the VLM read the same shape (same letters, same length) and differ in a digit: one of them misread a digit
+    that is printed. Faint print drops or garbles glyphs, which changes the length or the letters, not one clean digit."""
+    a, b = V.compact_id(value).translate(_I_LIKE), V.compact_id(block.text).translate(_I_LIKE)
+    ma, mb = re.fullmatch(r'([A-Z]{2,5})(\d{5,})', a), re.fullmatch(r'([A-Z]{2,5})(\d{5,})', b)
+    return bool(ma and mb and ma.group(1) == mb.group(1) and len(ma.group(2)) == len(mb.group(2)) and ma.group(2) != mb.group(2))
 
 
 def refill_document_number(rec, page, rows, changes, read, task=''):
@@ -801,9 +811,21 @@ def refill_document_number(rec, page, rows, changes, read, task=''):
         if not num or len(re.sub(r'\D', '', num)) >= 13 or not re.search(r'\d', num) or V.DATE.fullmatch(num):
             continue
         cand = f'{book}/{num}' if book and 'เล่มที่' in (task or '') else num
-        if _on_page(cand, page) or (bbox is cell and _printed_nearby(cand, page, cell)):
+        if _on_page(cand, page):
             value = cand
             break
+        blk = _cell_block(cand, page, cell) if bbox is cell else None
+        if blk is None:
+            continue
+        if _digits_disagree(cand, blk):
+            # A clean OCR reading of the cell with other digits than the VLM: the VLM misread a digit. Take OCR's reading
+            # when it is confident, and leave the field empty otherwise (empty is seen and fixed; a wrong number is not).
+            if (blk.confidence or 0) >= 0.8:
+                value = blk.text.strip()
+                break
+            continue
+        value = cand
+        break
     if not value:
         return
     for p in targets:
