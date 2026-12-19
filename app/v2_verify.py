@@ -1054,6 +1054,13 @@ def refill_document_number(rec, page, rows, changes, read, task=''):
 
 
 BUYER_NAME_KEY = re.compile(r'^(buyer|customer|client)_?name$', re.I)
+NAME_LEAF = re.compile(r'^name(_?th|_?en)?$', re.I)
+
+
+def _is_buyer_name(p):
+    """A flat buyer_name key, or a name inside a buyer/customer object (e.g. buyer.name, customer.name_th)."""
+    last = str(p[-1])
+    return bool(BUYER_NAME_KEY.search(last) or (len(p) >= 2 and NAME_LEAF.match(last) and V.BUYER_KEY.search(str(p[-2]))))
 BRANCH_ONLY = re.compile(r'^\(?\s*(สำนักงานใหญ่|สนักงานใหญ่|สาขา(ที่)?\s*\S*|head\s*office|branch\s*\S*)\s*\)?$', re.I)
 ADDRESS_START = re.compile(r'^\s*(เลขที่|บ้านเลขที่|ที่อยู่|\d)')
 PARTY_NAME = re.compile(r'^\s*(บริษัท|บจก|บมจ|ห้างหุ้นส่วน|หจก|ร้าน|คุณ|นาย|นาง|น\.ส|มูลนิธิ|สมาคม|โรงเรียน|โรงพยาบาล|สหกรณ์|กลุ่ม'
@@ -1114,7 +1121,7 @@ def fix_buyer_name(rec, page, rows, changes, read):
         return
     issuer = _issuer_name(page)
     for p, v in list(V.header_paths(rec)):
-        if not BUYER_NAME_KEY.search(str(p[-1])) or not isinstance(v, str) or not v.strip():
+        if not _is_buyer_name(p) or not isinstance(v, str) or not v.strip():
             continue
         issuers = _issuer_names(page) or ([issuer] if issuer else [])
         clear = bool(BRANCH_ONLY.match(v.strip()) or ADDRESS_START.match(v) or any(_same_party(v, x) for x in issuers))
