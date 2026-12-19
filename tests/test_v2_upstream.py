@@ -78,3 +78,38 @@ def test_structured_length_retries_with_penalty(monkeypatch):
         return _stream(['{"a":1}'])
     monkeypatch.setattr(v,'urlopen',simulate)
     assert v.chat('m','png',[{'role':'user','content':'x'}],{'type':'object'})=='{"a":1}' and len(seen)==2
+
+
+class _SlowStream:
+    """A stream whose clock moves `step` seconds per line: the model keeps writing past the call's budget."""
+    def __init__(self, monkeypatch, chunks, step):
+        self.lines=[json.dumps({'message':{'content':c},'done':False}).encode() for c in chunks]+[json.dumps({'message':{'content':''},'done':True,'done_reason':'stop'}).encode()]
+        self.t=[0.0];monkeypatch.setattr(v.time,'monotonic',lambda:self.t[0]);self.step=step
+    def __enter__(self):return self
+    def __exit__(self,*a):return False
+    def __iter__(self):
+        for l in self.lines:
+            self.t[0]+=self.step;yield l
+
+
+def test_runaway_answer_past_the_budget_retries_once_with_repeat_penalty(monkeypatch):
+    seen=[]
+    def simulate(req,timeout):
+        seen.append(json.loads(req.data))
+        if len(seen)==1:return _SlowStream(monkeypatch,['{"items":[']+['{"name":"กล่อง %d"},'%i for i in range(400)],1.0)
+        return _stream(['{"items":[]}'])
+    monkeypatch.setattr(v,'urlopen',simulate)
+    assert v.chat('m','png',[{'role':'user','content':'x'}],{'type':'object'})=='{"items":[]}' and len(seen)==2
+    assert seen[1]['options']['repeat_penalty']==1.1
+
+
+def test_no_output_at_all_past_the_budget_is_still_a_timeout(monkeypatch):
+    monkeypatch.setattr(v,'urlopen',lambda req,timeout:_SlowStream(monkeypatch,['']*400,1.0))
+    with pytest.raises(HTTPException) as e:v.chat('m','png',[{'role':'user','content':'x'}],{'type':'object'})
+    assert e.value.detail=='v2_model_timeout'
+
+
+def test_runaway_twice_is_incomplete_output_not_a_timeout(monkeypatch):
+    monkeypatch.setattr(v,'urlopen',lambda req,timeout:_SlowStream(monkeypatch,['{"a":"']+['x%d,'%i for i in range(400)],1.0))
+    with pytest.raises(HTTPException) as e:v.chat('m','png',[{'role':'user','content':'x'}],{'type':'object'})
+    assert e.value.detail=='v2_incomplete_model_output'

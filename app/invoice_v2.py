@@ -235,12 +235,22 @@ def looping(text,span=300,max_unit=80):
     return False
 
 
+class Runaway(Looping):
+    """The structurer was still writing when the call's time budget ran out: a runaway answer (thousands of tokens
+    where a page needs a few hundred), not a dead model. Retried like a loop, with the repeat penalty."""
+
+
 def read_stream(resp,limit=180):
     """Collect an Ollama NDJSON stream; stop early on a repetition loop.
-    `limit` keeps the whole-call budget of the non-streaming path."""
+    `limit` keeps the whole-call budget of the non-streaming path. Out of time with output still coming is a
+    runaway answer (Runaway); out of time with nothing written is a model that does not answer (TimeoutError)."""
     content='';last={};count=0;deadline=time.monotonic()+limit
     for line in resp:
-        if time.monotonic()>deadline:raise TimeoutError()
+        if time.monotonic()>deadline:
+            if content.strip():
+                logging.getLogger(__name__).warning('v2 structurer still writing after %ss: %d chars, %d chunks',limit,len(content),count)
+                raise Runaway()
+            raise TimeoutError()
         if not line.strip():continue
         last=json.loads(line);content+=(last.get('message') or {}).get('content','');count+=1
         if count%32==0 and looping(content):raise Looping()
@@ -256,7 +266,8 @@ def chat(model, img, messages, schema=None, *, extended=False, num_predict=None)
     try:return _chat(model,img,messages,schema,extended=extended,num_predict=num_predict)
     except (OutputLimit,Looping) as exc:
         if not schema:raise
-        logging.getLogger(__name__).warning('v2 structurer %s model=%s; retry with repeat penalty','loop' if isinstance(exc,Looping) else 'length',model)
+        kind='runaway' if isinstance(exc,Runaway) else 'loop' if isinstance(exc,Looping) else 'length'
+        logging.getLogger(__name__).warning('v2 structurer %s model=%s; retry with repeat penalty',kind,model)
     try:return _chat(model,img,messages,schema,extended=extended,penalty=True,num_predict=num_predict)
     except Looping as exc:raise OutputLimit() from exc
 
