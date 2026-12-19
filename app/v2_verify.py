@@ -634,6 +634,8 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
         fix_buyer_id_is_issuer(rec, page, rows, changes, read)
         fix_tax_ids(rec, page, rows, changes)
         fix_seller_is_own(rec, page, rows, changes, set(own_ids or ()))
+        if read and os.getenv('V2_SELLER_BLOCK', '1') != '0':
+            fix_seller_party(rec, page, rows, changes, read)
         if read and os.getenv('V2_BUYER_ID_REREAD', '1') != '0':
             reread_empty_buyer_id(rec, page, rows, changes, read)
         fix_sides_by_buyer_box(rec, page, rows, changes)
@@ -756,6 +758,32 @@ def strip_hidden(rec, holder):
 AP_KEY = re.compile(r'^(ap|vendor|supplier|creditor)_?code$', re.I)
 
 
+CUSTOMER_CODE_LABEL = re.compile(r'รหัสลูกค้า|customer\s*(no|code|id|number)|cust\.?\s*(no|code)', re.I)
+
+
+def _is_customer_code(value, page):
+    """The value is printed as the buyer's customer number: in a block with a «รหัสลูกค้า / CUSTOMER NO.» label, or under or
+    beside a block that is that label."""
+    v = V.compact_id(value)
+    if len(v) < 3 or V.tax_id_digits(value):
+        return False
+    for b in page.blocks:
+        if v not in V.compact_id(b.text):
+            continue
+        if CUSTOMER_CODE_LABEL.search(b.text):
+            return True
+        h = b.bbox[3] - b.bbox[1]
+        for lb in page.blocks:
+            if lb is b or not CUSTOMER_CODE_LABEL.search(lb.text):
+                continue
+            same_col = min(lb.bbox[2], b.bbox[2]) - max(lb.bbox[0], b.bbox[0]) > 0.3 * min(lb.bbox[2] - lb.bbox[0], b.bbox[2] - b.bbox[0])
+            above = 0 <= b.bbox[1] - lb.bbox[3] <= 2 * h and same_col
+            beside = abs((lb.bbox[1] + lb.bbox[3]) / 2 - (b.bbox[1] + b.bbox[3]) / 2) < h and 0 <= b.bbox[0] - lb.bbox[2] <= 3 * h
+            if above or beside:
+                return True
+    return False
+
+
 def fix_seller_is_own(rec, page, rows, changes, own_ids):
     """On a purchase document the seller's tax id is never one of the company's own (the issuer ids it uses on its sales
     invoices): that id is the buyer's, printed in the customer box. The seller's is the one other valid id on the page.
@@ -789,9 +817,88 @@ def fix_seller_is_own(rec, page, rows, changes, own_ids):
         if V.tax_id_digits(v) in own_ids or _near_tax_id(v, own_ids):
             V.put(rec, p, new)
             changes.append(note(V.path_str(p), v, new, reason, 'ocr+rule'))
+        elif new and isinstance(v, str) and _is_customer_code(v, page):
+            V.put(rec, p, new)  # the code the seller gave the buyer («รหัสลูกค้า»), not a creditor code
+            changes.append(note(V.path_str(p), v, new, 'creditor_code_was_customer_code', 'ocr+rule'))
         elif new and (v is None or (isinstance(v, str) and not v.strip())):
             V.put(rec, p, new)
             changes.append(note(V.path_str(p), v, new, 'creditor_code_defaults_to_seller_tax_id', 'rule'))
+
+
+SELLER_NAME_KEY = re.compile(r'^(seller|vendor|supplier|creditor)_?name$', re.I)
+SELLER_ADDR_KEY = re.compile(r'^(seller|vendor|supplier|creditor)_?address$', re.I)
+CONTACT_LINE = re.compile(r'โทร|tel\b|fax|แฟกซ์|e-?mail|อีเมล|เลขประจำตัว|tax\s*id|สถานประกอบการ|สาขา|รหัสที่ออก|www\.', re.I)
+
+
+def seller_block(page, rows, seller_id):
+    """(name lines, address lines, bbox) of the party block printed above the seller's tax-id line: the lines stacked
+    directly over it that share its horizontal span (company name, address, phone, then the id). None when the id line
+    or a company name in that stack cannot be found."""
+    idb = next((b for d, b, _ in ocr_tax_ids(page, rows) if d == seller_id), None)
+    if idb is None:
+        return None
+    lh = max(1, idb.bbox[3] - idb.bbox[1])
+    iw = idb.bbox[2] - idb.bbox[0]
+
+    def shares_span(b):
+        return min(b.bbox[2], idb.bbox[2]) - max(b.bbox[0], idb.bbox[0]) > 0.3 * min(b.bbox[2] - b.bbox[0], iw)
+    above = sorted((b for b in page.blocks if b is not idb and b.bbox[3] <= idb.bbox[3] and shares_span(b)), key=lambda b: -b.bbox[3])
+    stack, top = [], idb.bbox[1]
+    for b in above:
+        if top - b.bbox[3] <= 1.2 * lh:
+            stack.append(b)
+            top = min(top, b.bbox[1])
+    stack.sort(key=lambda b: b.bbox[1])
+    names = [b for b in stack if (PARTY_NAME.match(b.text) or COMPANY.search(b.text)) and not CONTACT_LINE.search(b.text)]
+    if not names:
+        return None
+    first = names[0]
+    addr = [b for b in stack if b.bbox[1] > first.bbox[1] and b not in names and not CONTACT_LINE.search(b.text)]
+    box = (min(b.bbox[0] for b in stack + [idb]) - lh, max(0, min(b.bbox[1] for b in stack) - 0.5 * lh), max(b.bbox[2] for b in stack + [idb]) + lh, idb.bbox[3] + 0.5 * lh)
+    return [b.text.strip() for b in names], [b.text.strip() for b in addr], box
+
+
+def fix_seller_party(rec, page, rows, changes, read):
+    """The seller's name and address are the party block printed over the seller's own tax-id line.
+    The block is read again from a crop (larger and tighter than the page read, which mixes up the buyer's box and
+    invents districts). The crop's address replaces the page reading when it agrees with the OCR text of the block;
+    a seller name that matches none of the block's lines (a logo like «SCGP», a form label) is replaced by the crop's
+    name when that agrees with a line of the block, else by the block's own company line."""
+    paths = {k: p for p, v in V.header_paths(rec) for k, rx in (('sid', V.TAXID_KEY), ('name', SELLER_NAME_KEY), ('addr', SELLER_ADDR_KEY))
+             if rx.search(str(p[-1])) and (k != 'sid' or V.SELLER_KEY.search(' '.join(map(str, p))))}
+    sid = V.tax_id_digits(V.get(rec, paths['sid'])) if 'sid' in paths else None
+    if not sid or not ({'name', 'addr'} & set(paths)):
+        return
+    blk = seller_block(page, rows, sid)
+    if blk is None:
+        return
+    names, addr, box = blk
+    cur_name = V.get(rec, paths['name']) if 'name' in paths else None
+    cur_addr = V.get(rec, paths['addr']) if 'addr' in paths else None
+    addr_text = ' '.join(addr)
+    bad_name = 'name' in paths and (not isinstance(cur_name, str) or not cur_name.strip() or max(_sim(cur_name, n) for n in names + addr) < 0.6)
+    want_addr = 'addr' in paths and bool(addr_text)
+    if not (bad_name or want_addr):
+        return
+    got = {}
+    if read is not None:
+        from .v2_output_shape import object_shape
+        opt = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
+        r = read(None, 'ชื่อบริษัทผู้ขายและที่อยู่ของผู้ขายในกล่องนี้ (name = ชื่อนิติบุคคลบรรทัดบนสุด ไม่ใช่โลโก้, address = ที่อยู่ ไม่รวมเบอร์โทร อีเมล และเลขผู้เสียภาษี) '
+                       'คัดลอกตามที่พิมพ์', bbox=box, schema=object_shape({'name': opt, 'address': opt})) or {}
+        got = r if isinstance(r, dict) else {}
+    if bad_name:
+        n = got.get('name') if isinstance(got.get('name'), str) else ''
+        agrees = bool(n.strip()) and max(_sim(n, x) for x in names) >= 0.7
+        new = n.strip() if agrees else names[0]
+        if new != cur_name:
+            V.put(rec, paths['name'], new)
+            changes.append(note(V.path_str(paths['name']), cur_name, new, 'seller_name_from_seller_block', 'ocr+vlm_crop' if agrees else 'ocr+rule'))
+    if want_addr:
+        a = got.get('address') if isinstance(got.get('address'), str) else ''
+        if a.strip() and _sim(a, addr_text) >= 0.6 and a.strip() != cur_addr:
+            V.put(rec, paths['addr'], a.strip())
+            changes.append(note(V.path_str(paths['addr']), cur_addr, a.strip(), 'seller_address_from_seller_block', 'ocr+vlm_crop'))
 
 
 def fix_ar_code(rec, changes, page=None, rows=None):
