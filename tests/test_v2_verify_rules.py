@@ -293,6 +293,20 @@ def test_buyer_id_equal_to_issuer_corner_id_is_replaced_or_cleared():
     verify(rec, _vpage(lines)); assert rec['document']['buyer_tax_id'] == '0105516001101'
 
 
+def test_nested_buyer_name_is_reread_like_the_flat_key():
+    # Web prompt shape: {"seller": {"name_th": ...}, "buyer": {"name": ..., "tax_id": ...}}
+    read = lambda b, w, bbox=None, schema=None: {'name': 'บริษัท สยามฟู้ดส์อินดัสทรี่ จำกัด'}
+    for wrong in ('สำนักงานใหญ่', 'บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด'):
+        rec = {'seller': {'name_th': 'บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด', 'tax_id': '0105550090936'},
+               'buyer': {'name': wrong, 'tax_id': '0745539002982'}}
+        ch = verify(rec, _bm_page(), ('tax',), read=read)
+        assert rec['buyer']['name'] == 'บริษัท สยามฟู้ดส์อินดัสทรี่ จำกัด' and ch[-1]['field'] == 'buyer.name'
+        assert rec['seller']['name_th'] == 'บริษัท เบสท์ มูฟวิ่งแอนด์เซอร์วิส จำกัด'   # the seller's name is never touched
+    rec = {'buyer': {'name': 'สำนักงานใหญ่'}}
+    verify(rec, _bm_page(), ('tax',), read=lambda b, w, bbox=None, schema=None: {'name': None})
+    assert rec['buyer']['name'] is None
+
+
 def test_label_number_glyphs_and_dates():
     from app.v2_verify import _digit_glyphs, DATE_LIKE
     assert _digit_glyphs('IVB471001S') == 'IVB4710015' and _digit_glyphs('IVB4710015') == 'IVB4710015' and _digit_glyphs('SO1234') == 'SO1234'
