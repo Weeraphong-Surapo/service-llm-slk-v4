@@ -355,3 +355,19 @@ def fix_number_shape(client, rec, page, rows, changes, chat):
             if isinstance(node[k], str) and node[k] and V.compact_id(node[k]) == cur:
                 changes.append(note(V.path_str(holder + (k,)), node[k], got, 'tax_invoice_number_follows_document_number', 'rule'))
                 node[k] = got
+
+
+def own_issuers(client):
+    """The tax ids the client issues its own documents under: the issuer its sales invoices are numbered for. Only a clear
+    leader counts (at least 20 sightings and three times the runner-up), so a few vendor documents never pass for it."""
+    path = _path()
+    if not path or not client or not os.path.exists(path):
+        return set()
+    try:
+        with _lock, closing(_db(path)) as c:
+            rows = c.execute('SELECT issuer, SUM(seen) FROM numbers WHERE client=? GROUP BY issuer ORDER BY 2 DESC LIMIT 2', (client,)).fetchall()
+    except sqlite3.Error:
+        return set()
+    if not rows or rows[0][1] < 20 or (len(rows) > 1 and rows[0][1] < 3 * rows[1][1]):
+        return set()
+    return {rows[0][0]}

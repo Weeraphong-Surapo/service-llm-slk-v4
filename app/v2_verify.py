@@ -54,6 +54,31 @@ def ocr_tax_ids(page, rows):
                 ctx = b.text[:m.start()] + ' ' + V.label_context(rows, b.id, before=4)
                 # A repaired id is weaker evidence: it may only fill a party whose counterpart is already known.
                 out.append((d, b, 'repaired' if padded else 'buyer' if V.BUYER_LABEL.search(ctx) else 'other'))
+        for d in _glyph_ids(b, rows):
+            if d not in seen:
+                seen.add(d)
+                out.append((d, b, 'repaired'))
+    return out
+
+
+GLYPH_ID = re.compile(r'\d[\dรSsOolI\s-]{11,20}[\dรSsOolI]')
+GLYPH_DIGIT = str.maketrans({'ร': '5', 'S': '5', 's': '5', 'O': '0', 'o': '0', 'l': '1', 'I': '1'})
+
+
+def _glyph_ids(b, rows):
+    """A tax id printed beside a tax-id label whose digits OCR read as look-alike glyphs (0105ร56020301, ร for 5):
+    the glyphs mapped back to digits, accepted only when the check digit then passes."""
+    out = []
+    for m in GLYPH_ID.finditer(b.text):
+        parts = re.split(r'[\s-]+', m.group())
+        while parts and not re.search(r'\d', parts[-1]):
+            parts.pop()  # a word after the id (…5271 Original), not part of it
+        raw = ''.join(parts)
+        if len(re.findall(r'\d', raw)) < 8 or len(re.findall(r'[รSsOolI]', raw)) > 3:
+            continue
+        d = re.sub(r'\D', '', raw.translate(GLYPH_DIGIT))
+        if len(d) == 13 and V.valid_tax_id(d) and TAX_LABEL.search(b.text[:m.start()] + ' ' + V.label_context(rows, b.id, before=1)):
+            out.append(d)
     return out
 
 
@@ -596,7 +621,7 @@ def crop_document_number(rec, page, rows, changes, read):
         return
 
 
-def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(), task=''):
+def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(), task='', own_ids=()):
     """Apply OCR-proved fixes to one page result in place; return the change notes.
     read(block, what) -> candidate strings from a VLM crop read (None: no crop reads).
     prior: change notes already applied to this page by earlier rules (their values count as proven)."""
@@ -608,6 +633,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
         fix_tax_id_copied_from_task(rec, page, rows, changes, task)
         fix_buyer_id_is_issuer(rec, page, rows, changes, read)
         fix_tax_ids(rec, page, rows, changes)
+        fix_seller_is_own(rec, page, rows, changes, set(own_ids or ()))
         if read and os.getenv('V2_BUYER_ID_REREAD', '1') != '0':
             reread_empty_buyer_id(rec, page, rows, changes, read)
         fix_sides_by_buyer_box(rec, page, rows, changes)
@@ -678,6 +704,44 @@ def add_hidden_seller(task, schema):
     return HIDDEN_HINT.strip() + '\n\n' + task, new, holder
 
 
+HIDDEN_BUYER = ('_buyer_tax_id', '_buyer_name', '_buyer_address')
+BUYER_HINT = ('\n\n(คำสั่งระบบ) ช่อง seller_* คือข้อมูลของผู้ขาย/ผู้ออกใบกำกับภาษีเท่านั้น ข้อมูลของผู้ซื้อ (ในกรอบ ชื่อลูกค้า / ผู้ซื้อ / '
+              'NAME/ADDRESS / CUSTOMER / SOLD TO) ให้ใส่ที่ ' + ', '.join(HIDDEN_BUYER) + ' ห้ามใส่ในช่อง seller_* '
+              'และ seller_tax_id ต้องต่างจาก ' + HIDDEN_BUYER[0] + ' '
+              'doc_no และ tax_no คือเลขในช่อง «เลขที่ / NO. / Invoice No.» ของใบกำกับภาษีใบนี้เอง ไม่ใช่ «อ้างถึงเลขที่ / REFERENCE NO. / P.O. / ใบสั่งซื้อ»')
+
+
+def add_hidden_buyer(task, schema):
+    """The mirror of add_hidden_seller, for a purchase schema that has a seller tax-id field but no buyer one: hidden
+    buyer id/name/address keys beside it. With a slot of its own the VLM stops writing the buyer's (our customer's) id,
+    name and address into the seller fields, and the OCR rules get both parties' ids. Returns (task, schema, holder or None)."""
+    def walk(node, path):
+        props = node.get('properties') if node.get('type') == 'object' else None
+        if not props:
+            return None
+        keys = list(props)
+        if any(V.TAXID_KEY.search(k) and V.SELLER_KEY.search(k) for k in keys) and not any(V.TAXID_KEY.search(k) and V.BUYER_KEY.search(k) for k in keys):
+            return path
+        for k in keys:
+            if props[k].get('type') == 'object':
+                found = walk(props[k], path + (k,))
+                if found is not None:
+                    return found
+        return None
+    holder = walk(schema, ())
+    if holder is None or os.getenv('V2_HIDDEN_BUYER', '1') == '0':
+        return task, schema, None
+    import copy
+    new = copy.deepcopy(schema)
+    node = new
+    for k in holder:
+        node = node['properties'][k]
+    for k in HIDDEN_BUYER:
+        node['properties'][k] = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
+    node['required'] = list(node['properties'])
+    return BUYER_HINT.strip() + '\n\n' + task, new, holder
+
+
 def strip_hidden(rec, holder):
     if holder is None or not isinstance(rec, dict):
         return
@@ -685,7 +749,49 @@ def strip_hidden(rec, holder):
     for k in holder:
         node = node.get(k) if isinstance(node, dict) else None
     if isinstance(node, dict):
-        node.pop(HIDDEN_SELLER, None)
+        for k in (HIDDEN_SELLER,) + HIDDEN_BUYER:
+            node.pop(k, None)
+
+
+AP_KEY = re.compile(r'^(ap|vendor|supplier|creditor)_?code$', re.I)
+
+
+def fix_seller_is_own(rec, page, rows, changes, own_ids):
+    """On a purchase document the seller's tax id is never one of the company's own (the issuer ids it uses on its sales
+    invoices): that id is the buyer's, printed in the customer box. The seller's is the one other valid id on the page.
+    The creditor code that copied the wrong id follows. When no other id can be read, the field is left empty: an empty
+    seller id is seen and fixed by hand, the company's own id would post the bill to the company itself."""
+    if not own_ids:
+        return
+    sp = _party_paths(rec).get('seller')
+    if sp is None:
+        return
+    old = V.get(rec, sp)
+    cur = V.tax_id_digits(old)
+    if cur in own_ids:
+        others = {d for d, _, _ in ocr_tax_ids(page, rows) if d not in own_ids}
+        if len(others) > 1:
+            return
+        new = others.pop() if others else None
+        reason = 'seller_tax_id_was_own_id' if new else 'seller_tax_id_was_own_id_seller_unreadable'
+        V.put(rec, sp, new)
+        changes.append(note(V.path_str(sp), old, new, reason, 'ocr+rule'))
+        for p, v in list(V.header_paths(rec)):
+            if str(p[-1]) == HIDDEN_BUYER[0] and not v:
+                V.put(rec, p, cur)
+    else:
+        new, reason = cur, 'creditor_code_was_own_id'
+    # A creditor code holding one of the company's own ids (or that id with a digit lost or changed) is the seller's id
+    # (the code defaults to it); so is an empty one, once the seller's id is known.
+    for p, v in list(V.header_paths(rec)):
+        if p == sp or not AP_KEY.search(str(p[-1])):
+            continue
+        if V.tax_id_digits(v) in own_ids or _near_tax_id(v, own_ids):
+            V.put(rec, p, new)
+            changes.append(note(V.path_str(p), v, new, reason, 'ocr+rule'))
+        elif new and (v is None or (isinstance(v, str) and not v.strip())):
+            V.put(rec, p, new)
+            changes.append(note(V.path_str(p), v, new, 'creditor_code_defaults_to_seller_tax_id', 'rule'))
 
 
 def fix_ar_code(rec, changes, page=None, rows=None):

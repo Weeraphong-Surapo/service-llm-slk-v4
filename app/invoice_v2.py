@@ -592,12 +592,13 @@ def verified_extract(raw,shape,evidence,speed):
     from app.v2_shaped_extract import extract_shaped
     from app import v2_metrics
     from app.v2_ocr import read_pages, provider
-    from app.v2_verify import verify, add_hidden_seller, strip_hidden, HIDDEN_SELLER
+    from app.v2_verify import verify, add_hidden_seller, add_hidden_buyer, strip_hidden, HIDDEN_SELLER
     m=v2_metrics.current();m.pipeline='vlm+ocr';m.ocr_engine=provider().name
     from app.v2_enforce import enforce, add_hidden_item
     from app.v2_ocr import upright
     raw,turned=upright(raw)
     task,schema,hidden=add_hidden_seller(*shape)
+    task,schema,hidden_buyer=add_hidden_buyer(task,schema)
     task,schema,hidden_item=add_hidden_item(task,schema);shape=(task,schema)
     pages=[];failed=[]
     def run_ocr():
@@ -614,6 +615,8 @@ def verified_extract(raw,shape,evidence,speed):
     from app.v2_exceptions import Handler
     from app.v2_layout import parse as layout_of
     crops=os.getenv('V2_VERIFY_CROPS','1')!='0'
+    from app import v2_registry
+    own_ids=v2_registry.own_issuers(m.client)
     for n,(rec,page) in enumerate(zip(recs,pages),1):
         read=None
         if crops:
@@ -623,7 +626,7 @@ def verified_extract(raw,shape,evidence,speed):
                 if schema is not None:return r
                 return [c for c in (r or {}).get('candidates') or [] if isinstance(c,str)]
         prior=[c for e in corrections if e['page']==n for c in e['changes']]
-        changes=verify(rec,page,read=read,prior=prior,task=shape[0])
+        changes=verify(rec,page,read=read,prior=prior,task=shape[0],own_ids=own_ids)
         m.pages+=1;m.ocr_blocks+=len(page.blocks)
         if changes:
             m.corrections+=len(changes)
@@ -657,7 +660,8 @@ def verified_extract(raw,shape,evidence,speed):
             existing=next((c for c in corrections if c['page']==n),None)
             if existing:existing['changes'].extend(got)
             else:corrections.append({'page':n,'changes':got})
-    for rec in recs:strip_hidden(rec,hidden)
+    for rec in recs:
+        strip_hidden(rec,hidden);strip_hidden(rec,hidden_buyer)
     if hidden:
         corrections=[{'page':c['page'],'changes':[x for x in c['changes'] if HIDDEN_SELLER not in str(x.get('field'))]} for c in corrections]
         corrections=[c for c in corrections if c['changes']]
