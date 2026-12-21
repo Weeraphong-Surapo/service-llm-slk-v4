@@ -382,3 +382,26 @@ def test_buyer_id_with_two_valid_neighbours_needs_the_crop_reread():
     assert rec['document']['buyer_tax_id'] == '0105546091044' and rec['document']['ar_code'] == '0105546091044'
     ok = {'document': {'buyer_tax_id': '0105553028271', '_seller_tax_id': '0105550090936'}}
     assert verify(ok, _bad_buyer_page('เลขประจำตัวผู้เสียภาษีอากร0105553028271'), ('tax',)) == []
+
+
+def _faded_copy_page():
+    return _vpage([('เลขประจำตัวผู้เสียภาษีอากร', (1626, 343, 1900, 380), 0.9),
+                   ('0105535055271', (1670, 444, 1900, 480), 0.9),
+                   ('ซื่อลูกค้า', (57, 408, 200, 440), 0.9),
+                   ('IVB4711028', (1699, 562, 1900, 600), 0.9),
+                   ('เสงประจตำนู้เสียกาซืกากร 010ร537129565 สำนัตงานใหญ่', (223, 685, 1300, 720), 0.8)])
+
+
+def test_buyer_id_from_ocr_when_the_vlm_left_seller_and_buyer_ids_empty():
+    # The seller's id is filled from OCR first, then the buyer's (printed lower, glyph 5 read as ร).
+    rec = {'document': {'doc_no': 'IVB4711028', 'buyer_tax_id': None, '_seller_tax_id': None}}
+    verify(rec, _faded_copy_page(), ('tax',))
+    assert rec['document']['_seller_tax_id'] == '0105535055271' and rec['document']['buyer_tax_id'] == '0105537129565'
+
+
+def test_buyer_address_that_is_the_tax_id_line_is_cleared():
+    rec = {'document': {'buyer_tax_id': '0105557056423', 'buyer_address': 'เลขที่ 0105557056423 สำนักงานใหญ่'}}
+    ch = verify(rec, _faded_copy_page(), ('tax',))
+    assert rec['document']['buyer_address'] is None and any(c['reason'] == 'buyer_address_was_tax_id_line_cleared' for c in ch)
+    ok = {'document': {'buyer_tax_id': '0105557056423', 'buyer_address': '9 ซ.เทียนทะเล 26 แขวงท่าข้าม กรุงเทพฯ 10150'}}
+    verify(ok, _faded_copy_page(), ('tax',)); assert ok['document']['buyer_address'].startswith('9 ซ.')

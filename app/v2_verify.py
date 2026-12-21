@@ -119,7 +119,8 @@ def fix_tax_ids(rec, page, rows, changes):
         changes.append(note(V.path_str(paths['seller']), s, None, 'tax_id_moved_to_buyer_by_ocr_label', 'ocr+rule'))
         cur['buyer'], cur['seller'] = cur['seller'], None
     want = {'seller': 'other', 'buyer': 'buyer'}
-    for side, p in paths.items():
+    # Two passes: the buyer's fallback needs the seller's id, which the seller's turn may fill after the buyer's.
+    for side, p in [*paths.items(), *paths.items()]:
         other = next((cur[k] for k in cur if k != side), None)
         mine = cur.get(side)
         if mine and mine in side_of and mine != other:
@@ -641,6 +642,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
         fix_sides_by_buyer_box(rec, page, rows, changes)
         fix_same_id_both_parties(rec, page, rows, changes)
         repair_invalid_buyer_id(rec, page, rows, changes, read)
+        clear_address_that_is_tax_id_line(rec, changes)
         fix_ar_code(rec, changes, page, rows)
         if read:
             crop_tax_ids(rec, page, rows, changes, read)
@@ -900,6 +902,21 @@ def fix_seller_party(rec, page, rows, changes, read):
         if a.strip() and _sim(a, addr_text) >= 0.6 and a.strip() != cur_addr:
             V.put(rec, paths['addr'], a.strip())
             changes.append(note(V.path_str(paths['addr']), cur_addr, a.strip(), 'seller_address_from_seller_block', 'ocr+vlm_crop'))
+
+
+BUYER_ADDR_KEY = re.compile(r'^(buyer|customer|ar|debtor)_?(bill_?)?address$', re.I)
+
+
+def clear_address_that_is_tax_id_line(rec, changes):
+    """A buyer address holding a valid 13-digit tax id is the «เลขประจำตัวผู้เสียภาษี … สำนักงานใหญ่» line read in place of
+    the address (a faded copy prints the address too faintly). Empty is better than that line: the customer registry
+    fills a known address afterwards."""
+    for p, v in list(V.header_paths(rec)):
+        if not BUYER_ADDR_KEY.search(str(p[-1])) or not isinstance(v, str):
+            continue
+        if any(V.valid_tax_id(re.sub(r'\D', '', m.group())) for m in re.finditer(r'\d[\d\s-]{11,16}\d', v)):
+            V.put(rec, p, None)
+            changes.append(note(V.path_str(p), v, None, 'buyer_address_was_tax_id_line_cleared', 'rule'))
 
 
 def repair_invalid_buyer_id(rec, page, rows, changes, read=None):
