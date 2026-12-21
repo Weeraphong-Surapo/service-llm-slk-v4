@@ -415,3 +415,9 @@ def test_zero_padded_twelve_digit_run_does_not_fill_the_buyer_id():
     rec = {'document': {'buyer_tax_id': None, '_seller_tax_id': None}}
     verify(rec, page, ('tax',))
     assert rec['document']['buyer_tax_id'] is None and rec['document']['_seller_tax_id'] == '0105535055271'
+
+
+def test_buyer_id_the_vlm_put_in_the_seller_slot_moves_when_ocr_reads_it_only_through_a_repair():
+    rec = {'document': {'doc_no': 'IVB4711028', 'buyer_tax_id': None, '_seller_tax_id': '0105537129565'}}
+    verify(rec, _faded_copy_page(), ('tax',))
+    assert rec['document']['buyer_tax_id'] == '0105537129565' and rec['document']['_seller_tax_id'] == '0105535055271'

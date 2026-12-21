@@ -112,7 +112,10 @@ def fix_tax_ids(rec, page, rows, changes):
         changes.append(note(V.path_str(paths['buyer']), b, s, 'tax_ids_swapped_by_ocr_labels', 'ocr+rule'))
         return
     # The buyer's id in the seller field while the buyer field is empty: OCR shows it under the buyer label.
-    if len(paths) == 2 and cur.get('seller') and not cur.get('buyer') and side_of.get(cur['seller']) == 'buyer':
+    issuer_ids = [d for d, _, k in ids if k == 'other' and d != cur.get('seller')]
+    # An id OCR reads only through a repair (a glyph for a digit) counts too when the issuer's own id is printed clean elsewhere.
+    if len(paths) == 2 and cur.get('seller') and not cur.get('buyer') and \
+            (side_of.get(cur['seller']) == 'buyer' or (side_of.get(cur['seller']) == 'repaired' and len(issuer_ids) == 1)):
         s = V.get(rec, paths['seller'])
         V.put(rec, paths['buyer'], cur['seller']); V.put(rec, paths['seller'], None)
         changes.append(note(V.path_str(paths['buyer']), None, cur['seller'], 'tax_id_moved_to_buyer_by_ocr_label', 'ocr+rule'))
