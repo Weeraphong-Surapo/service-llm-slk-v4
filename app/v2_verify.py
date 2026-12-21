@@ -139,7 +139,10 @@ def fix_tax_ids(rec, page, rows, changes):
             if other_y is None:
                 near = [b.bbox[1] for d, b in digit_runs(page) if len(d) == 13 and V.digits_close(d, other, 2)]
                 other_y = near[0] if len(near) == 1 else None
-            rest = [d for d in y if d != other and not V.digits_close(d, other, 2)]
+            # A zero-padded 12-digit run is a weak reading (a faded id passes the check digit by chance): left to the crop re-read.
+            # (a bracket right before the run is the usual eater of a leading 0: that one stays).
+            twelve = {r for r, b in digit_runs(page) if len(r) == 12 and '(' + r[:3] not in re.sub(r'\s', '', b.text)}
+            rest = [d for d in y if d != other and not V.digits_close(d, other, 2) and d[1:] not in twelve]
             if other_y is not None and len(rest) == 1 and \
                     ((side == 'buyer' and y[rest[0]] > other_y) or (side == 'seller' and y[rest[0]] < other_y)):
                 pool = rest
