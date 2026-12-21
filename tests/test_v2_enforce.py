@@ -200,3 +200,17 @@ def test_tax_no_follows_doc_no_when_task_says_so():
     enforce(credit, task); assert credit['document']['tax_no'] is None        # credit sale left empty on purpose
     other = {'document': {'doc_no': 'IVB4710002', 'doc_date': '01/10/2569', 'tax_no': None, 'tax_date': '01/10/2569'}}
     enforce(other, 'อ่านใบกำกับ'); assert other['document']['tax_no'] is None   # no such rule in the task
+
+
+def test_debtor_repairs_ar_code_with_a_lost_digit():
+    from app.v2_enforce import enforce
+    task = 'ArCode = เลขภาษีผู้ซื้อ'
+    rec = {'document': {'buyer_tax_id': '0107537000891', 'ar_code': '017537000891'}}
+    enforce(rec, task)
+    assert rec['document']['ar_code'] == '0107537000891'
+    other = {'document': {'buyer_tax_id': '0107537000891', 'ar_code': 'C-0042'}}
+    enforce(other, task)
+    assert other['document']['ar_code'] == 'C-0042'
+    far = {'document': {'buyer_tax_id': '0107537000891', 'ar_code': '0105557056423'}}
+    enforce(far, task)
+    assert far['document']['ar_code'] == '0105557056423'

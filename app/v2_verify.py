@@ -640,6 +640,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
             reread_empty_buyer_id(rec, page, rows, changes, read)
         fix_sides_by_buyer_box(rec, page, rows, changes)
         fix_same_id_both_parties(rec, page, rows, changes)
+        repair_invalid_buyer_id(rec, page, rows, changes, read)
         fix_ar_code(rec, changes, page, rows)
         if read:
             crop_tax_ids(rec, page, rows, changes, read)
@@ -901,6 +902,50 @@ def fix_seller_party(rec, page, rows, changes, read):
             changes.append(note(V.path_str(paths['addr']), cur_addr, a.strip(), 'seller_address_from_seller_block', 'ocr+vlm_crop'))
 
 
+def repair_invalid_buyer_id(rec, page, rows, changes, read=None):
+    """The buyer tax id the VLM gave has 13 digits and fails the check digit: one digit was misread (0105533028271 for
+    0105553028271, 0105546891044 for 0105546091044). OCR beside the buyer's tax-id label shows the same number with a
+    scan line or a bracket through it, so its digits are close but not always valid. The fix is the one valid id that is
+    one digit from the VLM reading and within 2 edits of OCR's. When two such ids tie, a crop re-read of the label block
+    picks between them; with no re-read the value is left for the user. The AR code that copied the bad id follows."""
+    paths = _party_paths(rec)
+    bp = paths.get('buyer')
+    if bp is None:
+        return
+    old = V.get(rec, bp)
+    d = re.sub(r'\D', '', old) if isinstance(old, str) and re.fullmatch(r'[\d\s-]+', old.strip()) else ''
+    if len(d) != 13 or V.valid_tax_id(d):
+        return
+    others = {V.tax_id_digits(V.get(rec, p)) for k, p in paths.items() if k != 'buyer'} - {None}
+    evidence = []
+    for b in page.blocks:
+        if not TAX_LABEL.search(b.text):
+            continue
+        tail = re.split(r'ภาษีอากร|ภาษี|ผู้เสีย', b.text)[-1]
+        ev = re.sub(r'\D', '', tail.split('สาขา')[0])
+        if 11 <= len(ev) <= 14 and not any(V.digits_close(ev, o, 2) for o in others) and V.digits_close(ev, d, 2):
+            evidence.append((ev, b))
+    if len(evidence) != 1:
+        return
+    ev, blk = evidence[0]
+    cands = [c for c in (d[:i] + x + d[i + 1:] for i in range(13) for x in '0123456789' if x != d[i])
+             if V.valid_tax_id(c) and V.digits_close(c, ev, 2) and c not in others]
+    if V.valid_tax_id(ev) and ev not in others:
+        cands = [ev]
+    if len(cands) > 1 and read is not None:
+        got = {re.sub(r'\D', '', c) for c in read(blk, 'เลขประจำตัวผู้เสียภาษี 13 หลักในบรรทัดนี้') if isinstance(c, str)}
+        cands = [c for c in cands if c in got]
+    if len(cands) != 1:
+        return
+    new = cands[0]
+    V.put(rec, bp, new)
+    changes.append(note(V.path_str(bp), old, new, 'buyer_tax_id_check_digit_repaired_from_ocr', 'ocr+rule'))
+    for p, v in list(V.header_paths(rec)):
+        if p != bp and AR_KEY.search(str(p[-1])) and isinstance(v, str) and re.sub(r'\D', '', v) == d:
+            V.put(rec, p, new)
+            changes.append(note(V.path_str(p), v, new, 'ar_code_follows_buyer_tax_id', 'rule'))
+
+
 def fix_ar_code(rec, changes, page=None, rows=None):
     """An AR/customer code holding the seller's tax id, while the buyer's valid id is known, is the buyer's id.
     The seller's id is the record's seller value, or else the one other valid id printed on the page."""
@@ -912,6 +957,12 @@ def fix_ar_code(rec, changes, page=None, rows=None):
     if (not s or s == b) and page is not None and b:
         others = [d for d, _, k in ocr_tax_ids(page, rows) if d != b and k != 'repaired']
         s = others[0] if len(others) == 1 else None
+    if b:  # a code that is the buyer's id with a digit misread (fails the check digit) is that id
+        for p, v in list(V.header_paths(rec)):
+            if AR_KEY.search(str(p[-1])) and isinstance(v, str) and re.fullmatch(r'[\d\s-]+', v.strip()) and v.strip() != b \
+                    and not V.valid_tax_id(re.sub(r'\D', '', v)) and V.digits_close(v, b, 1):
+                V.put(rec, p, b)
+                changes.append(note(V.path_str(p), v, b, 'ar_code_follows_buyer_tax_id', 'rule'))
     if not s or not b or s == b:
         return
     for p, v in list(V.header_paths(rec)):
