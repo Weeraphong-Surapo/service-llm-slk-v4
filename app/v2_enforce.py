@@ -330,6 +330,18 @@ def _tax_ok(v):
     return d if (11 - sum(int(d[i]) * (13 - i) for i in range(12)) % 11) % 10 == int(d[12]) else None
 
 
+def _damaged_copy(code, tid):
+    """The code is the tax id with a digit lost, added or misread (017537000891 for 0107537000891): digits only, 10-14 of
+    them, and within one insertion/deletion/substitution of the id. A real customer code of another shape never matches."""
+    c = re.sub(r'[\s-]', '', code or '')
+    if not c.isdigit() or c == tid or not 10 <= len(c) <= 14:
+        return False
+    if len(c) == len(tid):
+        return sum(a != b for a, b in zip(c, tid)) == 1
+    short, long_ = sorted((c, tid), key=len)
+    return len(long_) - len(short) == 1 and any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
 def debtor(rec, task, changes):
     """ArCode = buyer tax ID when the task says so; buyer name from customers the task lists as NAME (tax ID)."""
     reg = {}
@@ -343,8 +355,12 @@ def debtor(rec, task, changes):
         if not tid:
             continue
         ck = next((k for k in node if isinstance(k, str) and AR_CODE_KEY.search(k)), None)
-        if ck and not (node.get(ck) or '').strip() and AR_CODE_RULE.search(task or ''):
-            _set(node, path, ck, tid, 'ar_code_is_buyer_tax_id', changes)
+        if ck and AR_CODE_RULE.search(task or ''):
+            cur = node.get(ck)
+            if not (cur or '').strip():
+                _set(node, path, ck, tid, 'ar_code_is_buyer_tax_id', changes)
+            elif isinstance(cur, str) and _damaged_copy(cur, tid):
+                _set(node, path, ck, tid, 'ar_code_digit_lost_from_buyer_tax_id', changes)
         nk = next((k for k in node if isinstance(k, str) and BUYER_NAME_KEY.search(k)), None)
         if nk and tid in reg and not (node.get(nk) or '').strip():
             _set(node, path, nk, reg[tid], 'buyer_name_from_task_customer_list', changes)

@@ -357,3 +357,28 @@ def test_empty_buyer_id_reread_from_customer_box():
     for bad in ('0105535055271', '0125560015831'):           # issuer's id, bad check digit
         rec = {'document': {'buyer_tax_id': None}}
         reread_empty_buyer_id(rec, pg, [], [], lambda *a, b=bad, **k: {'tax_id': b}); assert rec['document']['buyer_tax_id'] is None
+
+
+def _bad_buyer_page(buyer_line):
+    return _vpage([('เลขประจำตัวผู้เสียภาษีอากร0105550090936 สาขาที่ออกใบกำกับภาษี/Branch : สำนักงานใหญ่', (100, 400, 1490, 520), 0.95),
+                   ('นามผู้ซื้อ บริษัท มัลติเพลส คอร์ปอเรชั่น จำกัด', (100, 600, 900, 650), 0.95),
+                   (buyer_line, (110, 920, 924, 980), 0.95)])
+
+
+def test_buyer_id_failing_check_digit_is_repaired_from_ocr_and_ar_code_follows():
+    # OCR sees the id through a scan line (a space in it); the VLM misread 5 as 3.
+    rec = {'document': {'buyer_tax_id': '0105533028271', 'ar_code': '0105533028271', '_seller_tax_id': '0105550090936'}}
+    ch = verify(rec, _bad_buyer_page('เลขประจำตัวผู้เสียภาษีอากร0105553028 271'), ('tax',))
+    assert rec['document']['buyer_tax_id'] == '0105553028271' and rec['document']['ar_code'] == '0105553028271'
+    assert ch
+
+
+def test_buyer_id_with_two_valid_neighbours_needs_the_crop_reread():
+    rec = {'document': {'buyer_tax_id': '0105546891044', 'ar_code': '0105546891044', '_seller_tax_id': '0105550090936'}}
+    page = _bad_buyer_page('เลขประจำตัวผู้เสียภาษีอากร0105546 (21044')
+    verify(rec, page, ('tax',))
+    assert rec['document']['buyer_tax_id'] == '0105546891044'  # no re-read: two valid ids tie, left for the user
+    verify(rec, page, ('tax',), read=lambda b, what, **k: ['0105546091044'])
+    assert rec['document']['buyer_tax_id'] == '0105546091044' and rec['document']['ar_code'] == '0105546091044'
+    ok = {'document': {'buyer_tax_id': '0105553028271', '_seller_tax_id': '0105550090936'}}
+    assert verify(ok, _bad_buyer_page('เลขประจำตัวผู้เสียภาษีอากร0105553028271'), ('tax',)) == []
