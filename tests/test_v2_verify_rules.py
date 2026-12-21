@@ -405,3 +405,13 @@ def test_buyer_address_that_is_the_tax_id_line_is_cleared():
     assert rec['document']['buyer_address'] is None and any(c['reason'] == 'buyer_address_was_tax_id_line_cleared' for c in ch)
     ok = {'document': {'buyer_tax_id': '0105557056423', 'buyer_address': '9 ซ.เทียนทะเล 26 แขวงท่าข้าม กรุงเทพฯ 10150'}}
     verify(ok, _faded_copy_page(), ('tax',)); assert ok['document']['buyer_address'].startswith('9 ซ.')
+
+
+def test_zero_padded_twelve_digit_run_does_not_fill_the_buyer_id():
+    # 140105357056 is a faded 12-digit run; with a 0 in front it passes the check digit by chance. It must not become the buyer's id.
+    page = _vpage([('เลขประจำตัวผู้เสียภาษีอากร', (1626, 343, 1900, 380), 0.9),
+                   ('0105535055271', (1670, 444, 1900, 480), 0.9),
+                   ('แประจาค้าล้ดิอจานือ14 140105357056 สานักงานในญ่', (220, 657, 1300, 700), 0.8)])
+    rec = {'document': {'buyer_tax_id': None, '_seller_tax_id': None}}
+    verify(rec, page, ('tax',))
+    assert rec['document']['buyer_tax_id'] is None and rec['document']['_seller_tax_id'] == '0105535055271'
