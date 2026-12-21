@@ -505,6 +505,30 @@ def sync_tax_no(rec, task, changes):
             _set(node, path, tk, doc, 'tax_invoice_number_is_document_number_by_task', changes)
 
 
+WH_KEY = re.compile(r'^(wh|warehouse)_?code$', re.I)
+SHELF_KEY = re.compile(r'^shelf_?code$', re.I)
+WH_RULE = re.compile(r'((?:WHCode|ShelfCode)(?:\s*=\s*(?:WHCode|ShelfCode))*)\s*=\s*["“]([^"”\n]{1,60})["”]', re.I)
+
+
+def fixed_warehouse(rec, task, changes):
+    """The task fixes the warehouse and shelf of every item line (WHCode = ShelfCode = "000/สำนักงานใหญ่"): an empty
+    wh_code / shelf_code on an item row takes that text. A value the VLM did read is kept."""
+    want = {}
+    for m in WH_RULE.finditer(task or ''):
+        names = {n.lower() for n in re.findall(r'WHCode|ShelfCode', m.group(1), re.I)}
+        for n in names:
+            want['wh' if n == 'whcode' else 'shelf'] = m.group(2).strip()
+    if not want:
+        return
+    for path, node in _nodes(rec):
+        if not any(isinstance(i, int) for i in path):
+            continue
+        for k in [k for k in node if isinstance(k, str)]:
+            kind = 'wh' if WH_KEY.search(k) else 'shelf' if SHELF_KEY.search(k) else None
+            if kind in want and not (node.get(k) or '').strip():
+                _set(node, path, k, want[kind], 'item_warehouse_fixed_by_task', changes)
+
+
 def enforce(rec, task, hidden_item=None):
     """Apply the task's own formulas and formats to one page result in place; return the change notes."""
     changes = []
@@ -516,6 +540,7 @@ def enforce(rec, task, hidden_item=None):
     if os.getenv('V2_TASK_SPELLING', '1') != '0':
         task_spelling(rec, task, changes)
     debtor(rec, task, changes)
+    fixed_warehouse(rec, task, changes)
     dotted_thousands(rec, task, changes)
     sanity(rec, changes)
     if os.getenv('V2_LINE_ARITHMETIC', '1') != '0':

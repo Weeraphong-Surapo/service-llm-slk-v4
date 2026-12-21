@@ -214,3 +214,16 @@ def test_debtor_repairs_ar_code_with_a_lost_digit():
     far = {'document': {'buyer_tax_id': '0107537000891', 'ar_code': '0105557056423'}}
     enforce(far, task)
     assert far['document']['ar_code'] == '0105557056423'
+
+
+def test_item_warehouse_and_shelf_fixed_by_the_task_only_when_empty():
+    from app.v2_enforce import enforce
+    task = '- DepartCode ว่าง; WHCode = ShelfCode = "000/สำนักงานใหญ่"\nArCode = เลขภาษีผู้ซื้อ'
+    rec = {'document': {'doc_no': 'IV1'}, 'items': [{'code': None, 'wh_code': None, 'shelf_code': ''},
+                                                      {'code': None, 'wh_code': '001/คลังอื่น', 'shelf_code': None}]}
+    enforce(rec, task)
+    assert rec['items'][0]['wh_code'] == rec['items'][0]['shelf_code'] == '000/สำนักงานใหญ่'
+    assert rec['items'][1]['wh_code'] == '001/คลังอื่น' and rec['items'][1]['shelf_code'] == '000/สำนักงานใหญ่'
+    assert rec['items'][0]['code'] is None and 'wh_code' not in rec['document']
+    plain = {'items': [{'wh_code': None, 'shelf_code': None}]}
+    enforce(plain, 'อ่านใบกำกับ'); assert plain['items'][0] == {'wh_code': None, 'shelf_code': None}
