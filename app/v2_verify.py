@@ -666,7 +666,7 @@ def verify(rec, page, enabled_rules=('tax', 'doc', 'amount'), read=None, prior=(
         fix_number_pattern(rec, page, changes, read, task)
         fix_odd_year(rec, page, rows, changes, read)
     if 'tax' in enabled_rules:  # names after the number rules: those get the crop-read budget first
-        fix_master_record(rec, page, rows, changes, read, task)
+        fix_master_record(rec, page, rows, changes, read, task, own_ids)
         fix_buyer_name(rec, page, rows, changes, read)
     if 'amount' in enabled_rules:
         fix_amounts(rec, page, rows, changes)
@@ -1274,7 +1274,33 @@ def _master(rec):
     return None
 
 
-def fix_master_record(rec, page, rows, changes, read, task=''):
+def _single_record(rec):
+    """(path, item) of the only record in a one-item records list (rec.records or rec.<obj>.records)."""
+    found = []
+    for p, node in [((), rec)] + [((k,), v) for k, v in rec.items() if isinstance(v, dict)]:
+        for k, v in node.items():
+            if isinstance(v, list):
+                found.append((p + (k,), v))
+    if len(found) == 1 and len(found[0][1]) == 1 and isinstance(found[0][1][0], dict):
+        return found[0][0] + (0,), found[0][1][0]
+    return None
+
+
+def fix_master_record(rec, page, rows, changes, read, task='', own_ids=()):
+    if isinstance(rec, dict) and not _master(rec):
+        one = _single_record(rec)
+        if one:  # a records list with one vendor: the same rules on that record
+            base, item = one
+            sub = []
+            fix_master_record(item, page, rows, sub, read, task, own_ids)
+            for c in sub:
+                c['field'] = V.path_str(base) + '.' + c['field'] if c.get('field') else V.path_str(base)
+            changes.extend(sub)
+            return
+    _fix_master_record(rec, page, rows, changes, read, task, own_ids)
+
+
+def _fix_master_record(rec, page, rows, changes, read, task='', own_ids=()):
     """Vendor/customer master records (e.g. 1.1.1 รายละเอียดเจ้าหนี้).
     * When the task defines the code as the 13-digit tax id, a code that is not a valid tax id takes the
       record's valid tax id (and an empty tax id takes a valid code).
@@ -1314,8 +1340,11 @@ def fix_master_record(rec, page, rows, changes, read, task=''):
             changes.append(note(V.path_str(pre(k['tax'])), node[k['tax']], code, 'master_tax_id_from_code', 'rule')); node[k['tax']] = code
     if vendor and labels:
         _vendor_name(node, k, pre, page, changes, read, labels, in_customer_box)
-        _vendor_id_by_name(node, k, pre, page, rows, changes)
+        _vendor_id_by_name(node, k, pre, page, rows, changes, avoid=cust | set(own_ids or ()))
         _vendor_id_reread(node, k, pre, page, rows, changes, read, in_customer_box)
+    if vendor and os.getenv('V2_VENDOR_SCAN', '1') != '0':
+        from . import v2_vendor
+        v2_vendor.fix(node, k, pre, page, rows, changes, read, task, own_ids)
 
 
 def _vendor_id_reread(node, k, pre, page, rows, changes, read, in_customer_box):
@@ -1350,7 +1379,7 @@ def _vendor_id_reread(node, k, pre, page, rows, changes, read, in_customer_box):
             return
 
 
-def _vendor_id_by_name(node, k, pre, page, rows, changes):
+def _vendor_id_by_name(node, k, pre, page, rows, changes, avoid=()):
     """With two or more ids on the page, the vendor's is the one printed nearest below the vendor's name."""
     name = node[k['name']]
     if not isinstance(name, str):
@@ -1372,6 +1401,8 @@ def _vendor_id_by_name(node, k, pre, page, rows, changes):
         return
     best = ranked[0][1]
     cur = V.tax_id_digits(node[k['tax']])
+    if best in avoid and cur not in avoid:  # the name is the buyer's: its id is not the vendor's
+        return
     if cur and cur != best and cur in {d for d, _ in ids}:
         for f in ('tax', 'code'):
             if V.tax_id_digits(node[k[f]]) == cur:

@@ -653,6 +653,20 @@ def verified_extract(raw,shape,evidence,speed):
             else:corrections.append({'page':n,'changes':changes})
     from app import v2_registry
     from app.v2_layout import group_rows
+    # Register reports printed as text PDFs: the rows come from the text layer, not the VLM's reading.
+    if os.getenv('V2_REGISTER_TEXT','1')!='0':
+        from app import v2_register
+        try:
+            reg=v2_register.read_pdf(raw)
+            for n,rec in enumerate(recs,1):
+                changes=v2_register.apply(rec,reg.get(n),shape[1],shape[0]) if n in reg else []
+                if changes:
+                    m.corrections+=len(changes)
+                    existing=next((c for c in corrections if c['page']==n),None)
+                    if existing:existing['changes'].extend(changes)
+                    else:corrections.append({'page':n,'changes':changes})
+        except Exception:
+            logging.getLogger(__name__).warning('register text layer skipped',exc_info=True)
     for n,(rec,page) in enumerate(zip(recs,pages),1):
         changed={c['field'] for e in corrections if e['page']==n for c in e['changes']}
         try:

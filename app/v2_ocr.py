@@ -26,6 +26,23 @@ MAX_PIXELS = 14_000_000
 # modifier letters (U+02B0-02FF) in the text layer; such a layer reads wrong and is OCR'd instead.
 PUA = re.compile('[\ue000-\uf8ff\u02b0-\u02ff]')
 SARA_AM = ('\u0e4d\u0e32', '\u0e33')  # nikhahit + sara aa as written by many PDF producers
+# Legacy Thai fonts (e.g. accounting-report printers) put digits and tone marks on Latin-Extended-A / Cyrillic
+# code points. The Thai letters are right, so these are mapped back instead of trusting nothing.
+LEGACY_THAI = {**{chr(0x158 + i): str(i) for i in range(10)},
+               '\u00c9': '\u0e48', '\u00ca': '\u0e49', '\u00cd': '\u0e4c',   # mai ek, mai tho, thanthakhat
+               '\u0477': '\u0e48', '\u0478': '\u0e49', '\u049f': '\u0e49', '\u047b': '\u0e4c'}
+_LEGACY_TABLE = str.maketrans(LEGACY_THAI)
+# Anything still outside Thai/ASCII/common punctuation after the repair means the font is scrambled.
+_THAI = re.compile('[\u0e01-\u0e5b]')
+_STRAY_ONLY = re.compile('[\u00c0-\u024f\u0370-\u04ff]')
+
+
+def repair_legacy_thai(text, thai_page=None):
+    """Map legacy-font digits and tone marks back to Thai/ASCII. Only applied to text that has Thai letters,
+    or when the caller knows the whole page does (a word that is only digits has none)."""
+    if thai_page is None:
+        thai_page = bool(_THAI.search(text))
+    return text.translate(_LEGACY_TABLE) if thai_page else text
 
 
 class OCRUnavailable(RuntimeError):
@@ -213,8 +230,10 @@ def warm():
 def text_layer_quality(page):
     """True when a PDF page carries a usable, visible text layer (not a scan with a hidden OCR layer)."""
     words = page.get_text('words')
-    text = ''.join(w[4] for w in words)
+    text = repair_legacy_thai(''.join(w[4] for w in words))
     if len(text) < 20 or '\ufffd' in text or PUA.search(text):
+        return False
+    if _THAI.search(text) and _STRAY_ONLY.search(text):  # scrambled font that the repair table does not cover
         return False
     area = page.rect.width * page.rect.height
     for info in page.get_image_info():
@@ -232,8 +251,9 @@ def text_layer_quality(page):
 
 def _text_layer_blocks(page, scale):
     lines = {}
+    thai_page = bool(_THAI.search(page.get_text()))
     for x0, y0, x1, y1, w, block, line, _ in page.get_text('words', sort=True):
-        lines.setdefault((block, line), []).append((x0, y0, x1, y1, unicodedata.normalize('NFC', w).replace(*SARA_AM)))
+        lines.setdefault((block, line), []).append((x0, y0, x1, y1, unicodedata.normalize('NFC', repair_legacy_thai(w, thai_page)).replace(*SARA_AM)))
     out = []
     for ws in lines.values():
         for seg in _split_gaps(sorted(ws), page.rect.width):
