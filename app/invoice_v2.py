@@ -644,6 +644,15 @@ def verified_extract(raw,shape,evidence,speed):
             existing=next((c for c in corrections if c['page']==n),None)
             if existing:existing['changes'].extend(changes)
             else:corrections.append({'page':n,'changes':changes})
+    from app import v2_buyer_box
+    for n,(rec,page) in enumerate(zip(recs,pages),1):
+        # Faded copies: the buyer address read again by the Thai reader from a full-resolution crop of the customer box.
+        changes=v2_buyer_box.fix(rec,page,transcribe)
+        if changes:
+            m.corrections+=len(changes)
+            existing=next((c for c in corrections if c['page']==n),None)
+            if existing:existing['changes'].extend(changes)
+            else:corrections.append({'page':n,'changes':changes})
     for n,rec in enumerate(recs,1):
         changes=enforce(rec,shape[0],hidden_item)
         if changes:
