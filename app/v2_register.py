@@ -76,8 +76,9 @@ def _header(lines, width):
 
 def _column_starts(cells, data, width):
     """Left edge of each column. Headers may be left-aligned with their values or centred over them, so the start
-    is the most common left edge of data words between the previous header and this one."""
-    lefts = [w[0] for ws in data for w in ws]
+    is the most common left edge of data cells between the previous header and this one. Only words that open a
+    cell (after a column gap) count: the second word of an address must not look like a column."""
+    lefts = [seg[0][0] for ws in data for seg in O._split_gaps(ws, width)]
     need = max(2, 0.3 * len(data))
 
     def frequent(lo, hi):

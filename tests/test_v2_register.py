@@ -76,3 +76,11 @@ def test_invoice_page_is_not_a_register():
     doc = pymupdf.open(); p = doc.new_page()
     p.insert_text((50, 60), 'Invoice No: INV-2026-001 Customer code: C001 Name: ACME')
     assert R.parse_page(p) is None
+
+
+@thai_font
+def test_aligned_second_word_of_the_address_is_not_a_column():
+    # Many addresses start with a number of the same width, so their second word lines up on its own x.
+    rows = [(f'S{i:07d}', f'บริษัท ทดสอบ{i} จำกัด', '1/1 หมู่ 6 ถนนพระราม 2', None) for i in range(6)]
+    got = R.parse_page(_page(rows)[0])
+    assert [r['addr'] for r in got] == ['1/1 หมู่ 6 ถนนพระราม 2'] * 6 and all(r['tel'] is None for r in got)
