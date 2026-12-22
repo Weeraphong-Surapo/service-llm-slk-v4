@@ -71,7 +71,7 @@ def best_area(zipcode, ocr_line, vlm_tail):
         target = r[0] + r[1]
         return max(_sim(ocr_line, target), _sim(vlm_tail, target) * 0.9)
     ranked = sorted(rows, key=score, reverse=True)
-    if score(ranked[0]) < 0.45 or score(ranked[0]) - score(ranked[1]) < 0.08:
+    if score(ranked[0]) < 0.4 or score(ranked[0]) - score(ranked[1]) < 0.08:
         return None
     return ranked[0][:3]
 

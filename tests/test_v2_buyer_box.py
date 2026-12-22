@@ -37,3 +37,9 @@ def test_consistent_address_is_left_alone():
     a = '654 ถนนเพชรเกษม แขวงวัดท่าพระ เขตบางกอกใหญ่ กทม.10600'
     r = rec(a)
     assert B.fix(r, faded_page()) == [] and r['document']['buyer_address'] == a
+
+
+def test_hook_runs_in_the_verified_pipeline():
+    import inspect
+    from app import invoice_v2
+    assert 'v2_buyer_box.fix(rec,page)' in inspect.getsource(invoice_v2.verified_extract)
