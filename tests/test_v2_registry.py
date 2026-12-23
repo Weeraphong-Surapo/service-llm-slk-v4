@@ -186,3 +186,20 @@ def test_clean_thai_marks():
     from app.v2_register import clean_thai
     assert clean_thai('ส ำนักงาน ต ำบล') == 'สำนักงาน ตำบล'
     assert clean_thai('เเขวง ปากนํ้า') == 'แขวง ปากน้ำ' and clean_thai('จำกัด') == 'จำกัด' and clean_thai(None) is None
+
+
+def test_creditor_record_values_the_page_shows_are_kept(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    monkeypatch.setattr(E, '_fetch', lambda t: ('บริษัท ซัสโก้ จำกัด (มหาชน)', '1 ถนนพระราม 3 กรุงเทพมหานคร'))
+    pg = _vpage([('บริษัท สยามสหบริการ จำกัด (มหาชน)', (40, 300, 600, 340), 0.95),
+                 ('12 ถนนสุขุมวิท แขวงคลองตัน', (40, 350, 600, 390), 0.95), ('เขตคลองเตย กรุงเทพมหานคร', (40, 400, 600, 440), 0.95),
+                 ('x', (10, 2800, 20, 2810), 0.9)])
+    shown = {'Code': 'A', 'Name1': 'บริษัท สยามสหบริการ จำกัด (มหาชน)', 'TaxNo': '0105516001101',
+             'Address': '12 ถนนสุขุมวิท แขวงคลองตัน เขตคลองเตย กรุงเทพมหานคร', 'PersonType': '1'}
+    misread = {'Code': 'B', 'Name1': 'บริษัท สยมสหบรกา จก', 'TaxNo': '0105516001101', 'Address': None, 'PersonType': '1'}
+    rec = {'document': {'records': [dict(shown), misread]}}
+    ch = []; E.enrich_records(rec, SCHEMA_111, TASK_111, ch, pg)
+    assert rec['document']['records'][0] == shown                                   # printed and read: untouched
+    assert misread['Name1'] == 'บริษัท ซัสโก้ จำกัด (มหาชน)' and misread['Address'] == '1 ถนนพระราม 3 กรุงเทพมหานคร'

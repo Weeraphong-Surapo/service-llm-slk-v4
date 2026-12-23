@@ -135,10 +135,26 @@ def _branch(name, tax):
     return tail, sub
 
 
-def enrich_records(rec, schema, task, changes):
-    """Party records (creditor/debtor registers, 1.1.1): a record with a valid tax ID found by the entrepreneur API
-    takes the registered name (the printed branch kept), an address when it has none or is the head office, and a
-    PersonType when it has none. Thai marks split by PDF fonts are cleaned on every record first."""
+def _sure_name(v, page):
+    from .v2_verify import _on_page_text
+    return page is not None and _on_page_text(v, page) >= 0.85
+
+
+def _sure_address(v, page):
+    """Most of the address words are printed on the page (an address often spans several OCR lines)."""
+    if page is None:
+        return False
+    from . import v2_validate as V
+    text = V.fold(' '.join(b.text for b in page.blocks)).replace(' ', '')
+    words = [V.fold(w) for w in v.split() if len(w) > 1]
+    return bool(words) and sum(1 for w in words if w and w in text) / len(words) >= 0.85
+
+
+def enrich_records(rec, schema, task, changes, page=None):
+    """Party records (creditor/debtor registers, 1.1.1). Thai marks split by PDF fonts are cleaned first. Then a
+    record with a valid tax ID found by the entrepreneur API takes the API value only for a field that is empty or
+    that the page does not show (not sure): the name (printed branch kept), the address (a sub-branch keeps its own
+    unless empty: the API holds the head office) and PersonType. A value the page shows is never changed."""
     from . import v2_register as G
     from . import v2_validate as V
     from .v2_exceptions import note
@@ -162,29 +178,38 @@ def enrich_records(rec, schema, task, changes):
                 r[k] = c
     if not tk or not os.getenv('ENTREPRENEUR_API_KEY'):
         return
-    ids = {i: V.tax_id_digits(str(r.get(tk) or '').split('/')[0]) for i, r in enumerate(node) if isinstance(r, dict)}
-    wanted = sorted({t for t in ids.values() if t})
-    if not wanted:
+    blank = lambda v: not (isinstance(v, str) and v.strip())
+    need = {}
+    for i, r in enumerate(node):
+        tid = V.tax_id_digits(str(r.get(tk) or '').split('/')[0]) if isinstance(r, dict) else None
+        if not tid:
+            continue
+        name_unsure = bool(nk) and (blank(r.get(nk)) or not _sure_name(r[nk], page))
+        addr_unsure = bool(ak) and (blank(r.get(ak)) or not _sure_address(r[ak], page))
+        ptype_empty = bool(pk) and blank(r.get(pk))
+        if name_unsure or addr_unsure or ptype_empty:
+            need[i] = (tid, name_unsure, addr_unsure, ptype_empty)
+    if not need:
         return
     from concurrent.futures import ThreadPoolExecutor
+    wanted = sorted({t for t, *_ in need.values()})
     with ThreadPoolExecutor(int(os.getenv('ENTREPRENEUR_CONCURRENCY', '4'))) as ex:
         got = dict(zip(wanted, ex.map(lookup, wanted)))
     mapping = G.ptype_mapping(task)
-    for i, tid in ids.items():
-        hit = got.get(tid) if tid else None
+    for i, (tid, name_unsure, addr_unsure, ptype_empty) in need.items():
+        hit = got.get(tid)
         if not hit:
             continue
         r, (ename, eaddr) = node[i], hit
         tail, sub = _branch(r.get(nk), r.get(tk))
-        if ename and nk:
+        if name_unsure and ename:
             new = f'{ename} {tail}'.strip() if tail and tail not in ename else ename
             if new != r.get(nk):
                 changes.append(note(f'{base}[{i}].{nk}', r.get(nk), new, 'name_from_entrepreneur_api', 'entrepreneur_api'))
                 r[nk] = new
-        # the API holds the registered (head office) address; a sub-branch keeps its printed one unless it has none
-        if eaddr and ak and r.get(ak) != eaddr and (not r.get(ak) or not sub):
+        if addr_unsure and eaddr and r.get(ak) != eaddr and (blank(r.get(ak)) or not sub):
             changes.append(note(f'{base}[{i}].{ak}', r.get(ak), eaddr, 'address_from_entrepreneur_api', 'entrepreneur_api'))
             r[ak] = eaddr
-        if pk and mapping and r.get(pk) in (None, '') and ename:
+        if ptype_empty and mapping and ename:
             changes.append(note(f'{base}[{i}].{pk}', r.get(pk), mapping[1], 'person_type_from_entrepreneur_api', 'entrepreneur_api'))
             r[pk] = mapping[1]
