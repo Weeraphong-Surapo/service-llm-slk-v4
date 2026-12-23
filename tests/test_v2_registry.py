@@ -248,3 +248,14 @@ def test_debtor_bill_address_is_filled(tmp_path, monkeypatch):
     rec = {'document': {'Code': None, 'Name1': None, 'Name2': None, 'BillAddress': None, 'TaxNo': '0105516001101', 'PersonType': None}}
     E.enrich_records(rec, schema, TASK_111, [])
     assert rec['document']['Name1'] == 'บริษัท ก จำกัด' and rec['document']['BillAddress'].endswith('10150')
+
+
+def test_branch_word_read_as_name_takes_api_name(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    monkeypatch.setattr(E, '_fetch', lambda t: ('บริษัท ทานตะวันอุตสาหกรรม จำกัด (มหาชน)', None))
+    pg = _vpage([('สำนักงานใหญ่', (40, 300, 600, 340), 0.95), ('x', (10, 2800, 20, 2810), 0.9)])
+    rec = {'document': {'records': [{'Code': 'A', 'Name1': 'สำนักงานใหญ่', 'TaxNo': '0105516001101'}]}}
+    E.enrich_records(rec, SCHEMA_111, TASK_111, [], pg)
+    assert rec['document']['records'][0]['Name1'] == 'บริษัท ทานตะวันอุตสาหกรรม จำกัด (มหาชน)'

@@ -251,7 +251,8 @@ def enrich_records(rec, schema, task, changes, page=None):
         tid = V.tax_id_digits(str(r.get(tk) or '').split('/')[0]) if isinstance(r, dict) else None
         if not tid:
             continue
-        name_unsure = bool(nk) and (blank(r.get(nk)) or not _sure_name(r[nk], page))
+        # a name that is only a branch word ('สำนักงานใหญ่') or company words is not a name
+        name_unsure = bool(nk) and (blank(r.get(nk)) or len(_core(r[nk])) < 2 or not _sure_name(r[nk], page))
         name_check = bool(nk) and not name_unsure  # shown: still checked for a small misreading against the API
         addr_unsure = bool(ak) and (blank(r.get(ak)) or not _sure_address(r[ak], page))
         ptype_empty = bool(pk) and blank(r.get(pk))
@@ -271,7 +272,8 @@ def enrich_records(rec, schema, task, changes, page=None):
         r, (ename, eaddr) = node[i], hit
         tail, sub = _branch(r.get(nk), r.get(tk))
         if ename and (name_unsure or near_miss(r.get(nk), ename)):
-            new = f'{ename} {tail}'.strip() if tail and tail not in ename else ename
+            keep = tail and tail not in ename and len(_core(r.get(nk))) >= 2  # a branch word read alone is no branch
+            new = f'{ename} {tail}'.strip() if keep else ename
             if new != r.get(nk):
                 changes.append(note(_field(base, i, nk), r.get(nk), new, 'name_from_entrepreneur_api', 'entrepreneur_api'))
                 r[nk] = new
