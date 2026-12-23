@@ -28,7 +28,8 @@ def _path():
 
 def _db(path):
     c = sqlite3.connect(path, timeout=10)
-    c.execute('CREATE TABLE IF NOT EXISTS entrepreneurs(tax_id TEXT PRIMARY KEY, name TEXT, address TEXT, fetched REAL)')
+    # one JSON row per tax ID (the earlier 'entrepreneurs' table held only name/address and is no longer read)
+    c.execute('CREATE TABLE IF NOT EXISTS entrepreneurs2(tax_id TEXT PRIMARY KEY, data TEXT, fetched REAL)')
     return c
 
 
@@ -71,32 +72,60 @@ def clean_address(a):
     return a or None
 
 
+def _with_form(name, kind):
+    return full_name({'legal_name': name, 'juristic_type': kind}) if name else None
+
+
+def _phone(v):
+    v = re.sub(r'\s+', ' ', str(v or '')).strip()
+    return v if re.search(r'\d{6,}', re.sub(r'\D', '', v)) else None  # '0' and blanks are no number
+
+
+def parse(data):
+    """The parts of an API record used here: Thai name with its form word, address with postcode, phone, email,
+    English name, earlier names and the VAT branches by 5-digit code."""
+    kind = str(data.get('juristic_type') or '').strip()
+    names = [_with_form(n, kind) for n in (data.get('former_names') or [])]
+    names += [_with_form(h.get('name'), kind) for h in (data.get('name_history') or []) if isinstance(h, dict)]
+    branches = {}
+    for e in ((data.get('vat') or {}).get('establishments') or []):
+        if isinstance(e, dict) and re.fullmatch(r'\d{5}', str(e.get('branch_code') or '')):
+            branches[e['branch_code']] = {'name': re.sub(r'\s+', ' ', str(e.get('name') or '')).strip() or None,
+                                          'label': e.get('branch_label'), 'address': clean_address(e.get('address')),
+                                          'telephone': _phone(e.get('telephone'))}
+    name = full_name(data)
+    return {'name': name, 'address': clean_address(data.get('address')), 'phone': _phone(data.get('phone')),
+            'email': (str(data.get('email')).strip() or None) if data.get('email') else None,
+            'name_en': data.get('name_en') or None,
+            'other_names': sorted({n for n in names if n and n != name}), 'branches': branches}
+
+
 def _cached(c, tax_id):
-    row = c.execute('SELECT name, address, fetched FROM entrepreneurs WHERE tax_id=?', (tax_id,)).fetchone()
+    row = c.execute('SELECT data, fetched FROM entrepreneurs2 WHERE tax_id=?', (tax_id,)).fetchone()
     if not row:
         return None
-    name, addr, at = row
-    ttl = float(os.getenv('ENTREPRENEUR_CACHE_DAYS', '30')) if name else 1.0
-    return (name, clean_address(addr) if addr else addr) if time.time() - at < ttl * 86400 else None
+    data, at = row
+    ttl = float(os.getenv('ENTREPRENEUR_CACHE_DAYS', '30')) if data else 1.0
+    return (json.loads(data) if data else {}) if time.time() - at < ttl * 86400 else None
 
 
 def _fetch(tax_id):
-    """(name, address) from the API; (None, None) when it has no such ID; raises on any other failure."""
+    """The parsed API record; None when it has no such ID; raises on any other failure."""
     key = os.getenv('ENTREPRENEUR_API_KEY')
     url = (os.getenv('ENTREPRENEUR_API_URL') or DEFAULT_URL).rstrip('/') + '/' + tax_id
     req = urllib.request.Request(url, headers={'accept': 'application/json', 'X-API-Key': key})
     try:
-        with urllib.request.urlopen(req, timeout=float(os.getenv('ENTREPRENEUR_TIMEOUT', '5'))) as r:
+        with urllib.request.urlopen(req, timeout=float(os.getenv('ENTREPRENEUR_TIMEOUT', '8'))) as r:
             data = json.load(r).get('data') or {}
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return None, None
+            return None
         raise
-    return full_name(data), clean_address(data.get('address'))
+    return parse(data) if data else None
 
 
-def lookup(tax_id):
-    """(name, address) for a valid tax ID, or None when unknown or the API is off or unreachable."""
+def info(tax_id):
+    """The parsed record for a valid tax ID (see parse), or None when unknown or the API is off or unreachable."""
     if not tax_id or not os.getenv('ENTREPRENEUR_API_KEY') or not re.fullmatch(r'\d{13}', tax_id):
         return None
     path = _path()
@@ -105,21 +134,30 @@ def lookup(tax_id):
             with _lock, closing(_db(path)) as c:
                 hit = _cached(c, tax_id)
             if hit is not None:
-                return hit if hit[0] else None
-        except sqlite3.Error:
+                return hit if hit.get('name') else None
+        except (sqlite3.Error, ValueError):
             pass
     try:
-        name, addr = _fetch(tax_id)
+        got = _fetch(tax_id)
     except Exception as e:  # network, timeout, bad JSON, 401/5xx: skip this time, try again on the next page
         LOG.warning('entrepreneur lookup failed for %s: %s', tax_id[:4] + '*' * 9, e.__class__.__name__)
         return None
+    if isinstance(got, tuple):  # (name, address)
+        got = {'name': got[0], 'address': got[1]} if got[0] else None
     if path:
         try:
             with _lock, closing(_db(path)) as c, c:
-                c.execute('INSERT OR REPLACE INTO entrepreneurs VALUES(?,?,?,?)', (tax_id, name, addr, time.time()))
+                c.execute('INSERT OR REPLACE INTO entrepreneurs2 VALUES(?,?,?)',
+                          (tax_id, json.dumps(got, ensure_ascii=False) if got else None, time.time()))
         except sqlite3.Error:
             LOG.warning('entrepreneur cache write failed', exc_info=True)
-    return (name, addr) if name else None
+    return got if got and got.get('name') else None
+
+
+def lookup(tax_id):
+    """(name, address) for a valid tax ID, or None."""
+    got = info(tax_id)
+    return (got['name'], got.get('address')) if got else None
 
 
 BRANCH_TAIL = re.compile(r'\s*\(?\s*(สำนักงานใหญ่|สาขา|head\s*office\b|branch\b).*$', re.I)
@@ -144,10 +182,10 @@ def _party_shape(schema):
     from . import v2_register as G
     if not isinstance(schema, dict):
         return None
-    def with_addr(keys, props):  # debtor schemas (2.1.1) name it BillAddress
+    def with_addr(keys, props):  # debtor schemas (2.1.1) name it BillAddress, and ask for EmailAddress
         if not keys['addr']:
             keys = {**keys, 'addr': next((k for k in props if PARTY_ADDR.fullmatch(k)), None)}
-        return keys
+        return {**keys, 'email': next((k for k in props if re.fullmatch(r'e_?mail(_?address)?', k, re.I)), None)}
     found = G.record_list_path(schema)
     if found:
         def items(node, path):
@@ -242,11 +280,54 @@ def same_place(read, api):
     return _addr_key(read) != _addr_key(api)
 
 
+BRANCH_NO = re.compile(r'สาขา(?:ที่)?\s*(?:เลขที่)?\s*(\d{1,5})\b|branch\s*(?:no\.?)?\s*(\d{1,5})\b', re.I)
+LATIN_FORM = re.compile(r'\b(co|company|ltd|limited|public|pcl|corporation|corp|inc|the)\b|[^a-z0-9]', re.I)
+
+
+def branch_code(name, tax):
+    """The 5-digit branch the document prints: /00005 after the tax ID, or 'สาขาที่ 5' / '(สาขา 00005)' in the name."""
+    if isinstance(tax, str) and '/' in tax and re.fullmatch(r'\d{1,5}', (c := tax.split('/', 1)[1].strip())):
+        return c.zfill(5)
+    if isinstance(name, str):
+        if 'สำนักงานใหญ่' in name or re.search(r'head\s*office', name, re.I):
+            return '00000'
+        if m := BRANCH_NO.search(name):
+            return (m.group(1) or m.group(2)).zfill(5)
+    return None
+
+
+def _branch_by_name(tail, branches):
+    """A sub-branch printed by name only ('สาขาพระราม 2'): the one VAT branch whose name holds that name."""
+    from . import v2_validate as V
+    key = V.fold(re.sub(r'^\(?\s*สาขา(ที่)?', '', tail or '').strip(' ()'))
+    if len(key) < 3:
+        return None
+    hits = [b for c, b in branches.items() if c != '00000' and key in V.fold(b.get('name') or '')]
+    return hits[0] if len(hits) == 1 else None
+
+
+def same_party(read, api):
+    """The read name is one of the API's names (now, earlier or English): equal, contained or a small misreading."""
+    if not isinstance(read, str) or not read.strip():
+        return True  # nothing to compare
+    a = _core(read)
+    for n in [api.get('name')] + list(api.get('other_names') or []):
+        b = _core(n)
+        if n and (a == b or near_miss(read, n) or (min(len(a), len(b)) >= 4 and (a in b or b in a))):
+            return True
+    if api.get('name_en') and not re.search(r'[\u0e01-\u0e5b]', read):
+        x, y = LATIN_FORM.sub('', read.lower()), LATIN_FORM.sub('', api['name_en'].lower())
+        return bool(x and y and (x == y or (min(len(x), len(y)) >= 4 and (x in y or y in x)) or _edits(x, y) <= 2))
+    return False
+
+
 def enrich_records(rec, schema, task, changes, page=None):
-    """Party records (creditor/debtor registers, 1.1.1). Thai marks split by PDF fonts are cleaned first. Then a
-    record with a valid tax ID found by the entrepreneur API takes the API value only for a field that is empty or
-    that the page does not show (not sure): the name (printed branch kept), the address (a sub-branch keeps its own
-    unless empty: the API holds the head office) and PersonType. A value the page shows is never changed."""
+    """Party records (1.1.1 creditors, 2.1.1 debtors; a register list or one flat object). Thai marks split by PDF
+    fonts are cleaned first. Then a record with a valid tax ID found by the entrepreneur API takes the API value only
+    for a field that is empty or not sure: the name when the page does not show it or shows it 1-2 characters off
+    (printed branch kept), the address when the page does not show it or shows a misreading of the same house
+    number and postcode (the printed branch's VAT address for a branch), telephone/email and PersonType when empty.
+    A record whose printed name is none of the company's names (now, earlier, English) takes nothing."""
     from . import v2_register as G
     from . import v2_validate as V
     from .v2_exceptions import note
@@ -284,31 +365,52 @@ def enrich_records(rec, schema, task, changes, page=None):
         addr_unsure = bool(ak) and (blank(r.get(ak)) or not _sure_address(r[ak], page))
         ptype_empty = bool(pk) and blank(r.get(pk))
         addr_check = bool(ak) and not addr_unsure
-        if name_unsure or name_check or addr_unsure or addr_check or ptype_empty:
+        contact_empty = any(k and blank(r.get(k)) for k in (keys.get('tel'), keys.get('email')))
+        if name_unsure or name_check or addr_unsure or addr_check or ptype_empty or contact_empty:
             need[i] = (tid, name_unsure, addr_unsure, ptype_empty)
     if not need:
         return
     from concurrent.futures import ThreadPoolExecutor
     wanted = sorted({t for t, *_ in need.values()})
     with ThreadPoolExecutor(int(os.getenv('ENTREPRENEUR_CONCURRENCY', '4'))) as ex:
-        got = dict(zip(wanted, ex.map(lookup, wanted)))
+        got = dict(zip(wanted, ex.map(info, wanted)))
     mapping = G.ptype_mapping(task)
+    telk, mailk = keys.get('tel'), keys.get('email')
     for i, (tid, name_unsure, addr_unsure, ptype_empty) in need.items():
-        hit = got.get(tid)
-        if not hit:
+        api = got.get(tid)
+        if not api:
             continue
-        r, (ename, eaddr) = node[i], hit
+        r = node[i]
+        # a name the page shows that is none of the company's names: the tax ID belongs to someone else (misread or
+        # the other party's), so nothing is taken from it
+        if not name_unsure and not same_party(r.get(nk), api):
+            LOG.info('entrepreneur record skipped: printed name is not the tax ID owner (%s)', tid[:4] + '*' * 9)
+            continue
+        ename = api.get('name')
         tail, sub = _branch(r.get(nk), r.get(tk))
-        if ename and (name_unsure or near_miss(r.get(nk), ename)):
+        code = branch_code(r.get(nk), r.get(tk))
+        branches = api.get('branches') or {}
+        br = branches.get(code) if code else (_branch_by_name(tail, branches) if sub else None)
+        if code == '00000' or not sub:
+            eaddr, etel = api.get('address'), api.get('phone')
+        elif br:  # the printed branch, found among the VAT branches
+            eaddr, etel, sub = br.get('address'), br.get('telephone'), False
+        else:  # a sub-branch the API does not list: its own address and phone are unknown
+            eaddr, etel = api.get('address'), None
+        def put(k, new, reason):
+            changes.append(note(_field(base, i, k), r.get(k), new, reason, 'entrepreneur_api'))
+            r[k] = new
+        if nk and ename and (name_unsure or near_miss(r.get(nk), ename)):
             keep = tail and tail not in ename and len(_core(r.get(nk))) >= 2  # a branch word read alone is no branch
             new = f'{ename} {tail}'.strip() if keep else ename
             if new != r.get(nk):
-                changes.append(note(_field(base, i, nk), r.get(nk), new, 'name_from_entrepreneur_api', 'entrepreneur_api'))
-                r[nk] = new
+                put(nk, new, 'name_from_entrepreneur_api')
         # unsure, or shown but the same house number and postcode as the API one (OCR misread the street/building)
-        if eaddr and r.get(ak) != eaddr and (blank(r.get(ak)) or not sub) and (addr_unsure or same_place(r.get(ak), eaddr)):
-            changes.append(note(_field(base, i, ak), r.get(ak), eaddr, 'address_from_entrepreneur_api', 'entrepreneur_api'))
-            r[ak] = eaddr
+        if ak and eaddr and r.get(ak) != eaddr and (blank(r.get(ak)) or not sub) and (addr_unsure or same_place(r.get(ak), eaddr)):
+            put(ak, eaddr, 'address_from_entrepreneur_api')
+        if telk and etel and blank(r.get(telk)):
+            put(telk, etel, 'telephone_from_entrepreneur_api')
+        if mailk and api.get('email') and blank(r.get(mailk)):
+            put(mailk, api['email'], 'email_from_entrepreneur_api')
         if ptype_empty and mapping and ename:
-            changes.append(note(_field(base, i, pk), r.get(pk), mapping[1], 'person_type_from_entrepreneur_api', 'entrepreneur_api'))
-            r[pk] = mapping[1]
+            put(pk, mapping[1], 'person_type_from_entrepreneur_api')

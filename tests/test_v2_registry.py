@@ -275,3 +275,42 @@ def test_shown_address_with_same_house_and_postcode_takes_api_address(tmp_path, 
             {'Code': 'B', 'Name1': 'บริษัท มัลติเฟส คอร์เปอเรชั่น จำกัด', 'TaxNo': '0105516001101', 'Address': moved}]
     E.enrich_records({'document': {'records': recs}}, SCHEMA_111, TASK_111, [], pg)
     assert recs[0]['Address'] == api and recs[1]['Address'] == moved   # another place printed: kept
+
+
+API_PTT = {'registration': '0105516001101', 'legal_name': 'ปตท. บริหารธุรกิจค้าปลีก จำกัด', 'juristic_type': 'บริษัทจำกัด',
+           'address': '1010 ถนนวิภาวดีรังสิต แขวงจตุจักร เขตจตุจักร กรุงเทพมหานคร 10900', 'phone': '02-7188189', 'email': 'a@b.co',
+           'name_en': 'PTT RETAIL MANAGEMENT COMPANY LIMITED', 'former_names': ['คอนอโค (ประเทศไทย) จำกัด'],
+           'vat': {'establishments': [
+               {'branch_code': '00000', 'name': 'บริษัท ปตท. บริหารธุรกิจค้าปลีก จำกัด', 'address': 'เลขที่1010 ถนนวิภาวดีรังสิต', 'telephone': None},
+               {'branch_code': '00005', 'name': 'สถานีบริการ ปตท. สาขาพิษณุโลก - โคกช้าง', 'address': 'เลขที่600/60 ถนนมิตรภาพ ตำบลในเมือง อำเภอเมืองพิษณุโลก พิษณุโลก 65000', 'telephone': '0'}]}}
+
+
+def _ptt(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    monkeypatch.setattr(E, '_fetch', lambda t: E.parse(API_PTT))
+    return E
+
+
+def test_branch_takes_its_vat_address_and_contacts_fill_when_empty(tmp_path, monkeypatch):
+    E = _ptt(tmp_path, monkeypatch)
+    recs = [{'Code': 'A', 'Name1': None, 'TaxNo': '0105516001101/00005', 'Address': None, 'Telephone': None},
+            {'Code': 'B', 'Name1': None, 'TaxNo': '0105516001101', 'Address': None, 'Telephone': None},
+            {'Code': 'C', 'Name1': 'บริษัท ปตท. บริหารธุรกิจค้าปลีก จำกัด สาขาบางนา', 'TaxNo': '0105516001101', 'Address': None, 'Telephone': None}]
+    E.enrich_records({'document': {'records': recs}}, SCHEMA_111, TASK_111, [])
+    assert recs[0]['Address'].startswith('เลขที่600/60 ถนนมิตรภาพ') and recs[0]['Telephone'] is None  # branch '0' is no phone
+    assert recs[1]['Address'].endswith('10900') and recs[1]['Telephone'] == '02-7188189'
+    assert recs[2]['Address'].endswith('10900') and recs[2]['Telephone'] is None   # unlisted branch: HQ phone not used
+
+
+def test_printed_name_of_another_company_takes_nothing(tmp_path, monkeypatch):
+    E = _ptt(tmp_path, monkeypatch)
+    recs = [{'Code': 'A', 'Name1': 'บริษัท เจพี ดี วิชั่น จำกัด', 'TaxNo': '0105516001101', 'Address': None, 'Telephone': None},
+            {'Code': 'B', 'Name1': 'บริษัท คอนอโค (ประเทศไทย) จำกัด', 'TaxNo': '0105516001101', 'Address': None, 'Telephone': None},
+            {'Code': 'C', 'Name1': 'PTT Retail Management Co., Ltd.', 'TaxNo': '0105516001101', 'Address': None, 'Telephone': None}]
+    E.enrich_records({'document': {'records': recs}}, SCHEMA_111, TASK_111, [], _vpage(
+        [(r['Name1'], (40, 100 + 60 * n, 900, 140 + 60 * n), 0.95) for n, r in enumerate(recs)] + [('x', (10, 2800, 20, 2810), 0.9)]))
+    assert recs[0]['Address'] is None and recs[0]['Telephone'] is None              # another company: tax ID misread
+    assert recs[1]['Address'].endswith('10900') and recs[1]['Name1'] == 'บริษัท คอนอโค (ประเทศไทย) จำกัด'  # earlier name kept
+    assert recs[2]['Address'].endswith('10900')                                        # English name matches
