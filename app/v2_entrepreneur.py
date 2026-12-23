@@ -45,8 +45,29 @@ def full_name(data):
     return name
 
 
+AREA = re.compile(r'(?:แขวง|ตำบล|ต\.)\s*(\S+)\s+(?:เขต|อำเภอ|อ\.)\s*(\S+)\s+(?:จังหวัด|จ\.)?\s*(\S+)\s*$')
+
+
+def postcode(addr):
+    """The postcode for the address's sub-district/district/province from the Thai address list, when it is one."""
+    m = AREA.search(addr or '')
+    if not m:
+        return None
+    from .v2_thai import address_rows
+    sub, dist, prov = m.groups()
+    prov = 'กรุงเทพมหานคร' if prov.startswith('กรุงเทพ') else prov
+    codes = {r[3] for r in address_rows() if r[0] == sub and r[1] == dist and r[2] == prov}
+    return codes.pop() if len(codes) == 1 else None
+
+
 def clean_address(a):
     a = re.sub(r'\s+', ' ', str(a or '')).strip().replace('เขตเขต', 'เขต')  # the source repeats 'เขต' for some districts
+    if a and not re.search(r'\b\d{5}$', a):  # the API leaves the postcode out
+        try:
+            if code := postcode(a):
+                a = f'{a} {code}'
+        except Exception:
+            LOG.warning('postcode lookup failed', exc_info=True)
     return a or None
 
 
@@ -56,7 +77,7 @@ def _cached(c, tax_id):
         return None
     name, addr, at = row
     ttl = float(os.getenv('ENTREPRENEUR_CACHE_DAYS', '30')) if name else 1.0
-    return (name, addr) if time.time() - at < ttl * 86400 else None
+    return (name, clean_address(addr) if addr else addr) if time.time() - at < ttl * 86400 else None
 
 
 def _fetch(tax_id):

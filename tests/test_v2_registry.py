@@ -147,6 +147,8 @@ def test_entrepreneur_name_form():
     assert E.full_name({'legal_name': 'พงษ์จิตต์ จำกัด', 'juristic_type': 'บริษัทจำกัด'}) == 'บริษัท พงษ์จิตต์ จำกัด'
     assert E.full_name({'legal_name': 'บริษัท เอ จำกัด (มหาชน)', 'juristic_type': 'บริษัทมหาชนจำกัด'}) == 'บริษัท เอ จำกัด (มหาชน)'
     assert E.clean_address('654  ถนน แขวงก เขตเขตบางกอกใหญ่') == '654 ถนน แขวงก เขตบางกอกใหญ่'
+    assert E.clean_address('111 ถนนแจ้งวัฒนะ แขวงทุ่งสองห้อง เขตหลักสี่ กรุงเทพมหานคร').endswith('กรุงเทพมหานคร 10210')
+    assert E.clean_address('72 หมู่ที่ 4 ต.บางพลีใหญ่ อ.บางพลี จ.สมุทรปราการ').endswith('จ.สมุทรปราการ 10540')
 
 
 SCHEMA_111 = {'type': 'object', 'properties': {'document': {'type': 'object', 'properties': {'records': {'type': 'array', 'items': {
