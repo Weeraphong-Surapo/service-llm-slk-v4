@@ -203,6 +203,19 @@ def record_list_path(schema):
     return walk(schema, ())
 
 
+SPACED_AM = re.compile(r'(?<=[\u0e01-\u0e2e\u0e48-\u0e4c])[ \t]+(?=\u0e33)')
+
+
+def clean_thai(s):
+    """Thai marks split by the PDF font: 'จ ำกัด' -> 'จำกัด', 'เเ' -> 'แ', 'นํ้า' -> 'น้ำ'."""
+    if not isinstance(s, str):
+        return s
+    s = SPACED_AM.sub('', s)
+    s = re.sub('\u0e4d([\u0e48-\u0e4b])\u0e32', '\\1\u0e33', s)  # nikhahit + tone + aa
+    s = s.replace('\u0e4d\u0e32', '\u0e33').replace('\u0e40\u0e40', '\u0e41')
+    return s
+
+
 def ptype_mapping(task):
     """The task's own PersonType codes, e.g. '"0" = บุคคลธรรมดา หรือ "1" = นิติบุคคล'; None when not defined."""
     p = re.search(r'["\']?(\d)["\']?\s*=\s*บุคคลธรรมดา', task or '')
@@ -228,9 +241,9 @@ def apply(rec, rows, schema, task):
         item = {k: None for k in order}
         for f in ('code', 'name', 'tax', 'addr', 'tel', 'acct'):
             if keys[f]:
-                item[keys[f]] = r[f]
+                item[keys[f]] = clean_thai(r[f]) if f in ('name', 'addr') else r[f]
         if keys['ptype'] and mapping:
-            t = person_type(r['name'])
+            t = person_type(clean_thai(r['name']))
             item[keys['ptype']] = None if t is None else mapping[0] if t == '0' else mapping[1]
         new.append(item)
     node[path[-1]] = new

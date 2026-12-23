@@ -1,6 +1,13 @@
 from test_v2_validate_exceptions import _vpage
 
+import pytest
+
 from app import v2_registry as R
+
+
+@pytest.fixture(autouse=True)
+def _no_entrepreneur_api(monkeypatch):
+    monkeypatch.delenv('ENTREPRENEUR_API_KEY', raising=False)  # tests opt in; never the real API
 
 
 def _page():
@@ -140,3 +147,40 @@ def test_entrepreneur_name_form():
     assert E.full_name({'legal_name': 'พงษ์จิตต์ จำกัด', 'juristic_type': 'บริษัทจำกัด'}) == 'บริษัท พงษ์จิตต์ จำกัด'
     assert E.full_name({'legal_name': 'บริษัท เอ จำกัด (มหาชน)', 'juristic_type': 'บริษัทมหาชนจำกัด'}) == 'บริษัท เอ จำกัด (มหาชน)'
     assert E.clean_address('654  ถนน แขวงก เขตเขตบางกอกใหญ่') == '654 ถนน แขวงก เขตบางกอกใหญ่'
+
+
+SCHEMA_111 = {'type': 'object', 'properties': {'document': {'type': 'object', 'properties': {'records': {'type': 'array', 'items': {
+    'type': 'object', 'properties': {k: {'type': ['string', 'null']} for k in ('Code', 'Name1', 'TaxNo', 'Address', 'Telephone', 'AccountCode', 'PersonType')}}}}}}}
+TASK_111 = 'PersonType: คืน "0" = บุคคลธรรมดา หรือ "1" = นิติบุคคล'
+
+
+def test_creditor_records_take_api_name_address_and_keep_branch(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    api = {'0105516001101': ('บริษัท รุ่งรัตนดำรงค์ จำกัด', '1 ถนนพระราม 2 กรุงเทพมหานคร'),
+           '0105537129565': ('บริษัท สรรพสินค้าเซ็นทรัล จำกัด', '9 สำนักงานใหญ่ กรุงเทพมหานคร')}
+    monkeypatch.setattr(E, '_fetch', lambda t: api.get(t, (None, None)))
+    recs = [{'Code': 'A1', 'Name1': 'บริษัท รุ่งรัตนด ำรังค์ จ ำกัด', 'TaxNo': '0105516001101', 'Address': None, 'PersonType': None},
+            {'Code': 'A2', 'Name1': 'บริษัท สรรพสินค้าเซ็ลทรัล จ ำกัด สาขาพระราม 2', 'TaxNo': '0105537129565', 'Address': '5 สาขาพระราม 2'},
+            {'Code': 'A3', 'Name1': 'นาย อ ำนวย ลันดา', 'TaxNo': None, 'Address': 'ต ำบลบึงมะลู'}]
+    rec = {'document': {'records': recs}}
+    ch = []; E.enrich_records(rec, SCHEMA_111, TASK_111, ch)
+    assert recs[0] == {'Code': 'A1', 'Name1': 'บริษัท รุ่งรัตนดำรงค์ จำกัด', 'TaxNo': '0105516001101',
+                       'Address': '1 ถนนพระราม 2 กรุงเทพมหานคร', 'PersonType': '1'}
+    assert recs[1]['Name1'] == 'บริษัท สรรพสินค้าเซ็นทรัล จำกัด สาขาพระราม 2' and recs[1]['Address'] == '5 สาขาพระราม 2'  # branch kept
+    assert recs[2]['Name1'] == 'นาย อำนวย ลันดา' and recs[2]['Address'] == 'ตำบลบึงมะลู'  # no tax ID: Thai marks only
+
+
+def test_creditor_records_without_api_key_only_fix_thai_marks(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    rec = {'document': {'records': [{'Code': 'A', 'Name1': 'บริษัท ก จ ำกัด', 'TaxNo': '0105516001101', 'Address': None}]}}
+    E.enrich_records(rec, SCHEMA_111, TASK_111, [])
+    assert rec['document']['records'][0] == {'Code': 'A', 'Name1': 'บริษัท ก จำกัด', 'TaxNo': '0105516001101', 'Address': None}
+
+
+def test_clean_thai_marks():
+    from app.v2_register import clean_thai
+    assert clean_thai('ส ำนักงาน ต ำบล') == 'สำนักงาน ตำบล'
+    assert clean_thai('เเขวง ปากนํ้า') == 'แขวง ปากน้ำ' and clean_thai('จำกัด') == 'จำกัด' and clean_thai(None) is None

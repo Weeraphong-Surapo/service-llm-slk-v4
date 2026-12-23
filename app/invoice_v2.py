@@ -682,6 +682,8 @@ def verified_extract(raw,shape,evidence,speed):
             if n==1:v2_registry.learn_task(m.client,shape[0])
             v2_registry.learn(m.client,rec,page,group_rows(page.blocks),changed)
             got=[];v2_registry.fill(m.client,rec,got,page)
+            if os.getenv('V2_ENTREPRENEUR_RECORDS','1')!='0':
+                from app import v2_entrepreneur;v2_entrepreneur.enrich_records(rec,shape[1],shape[0],got)
             v2_registry.fix_prefix(m.client,rec,page,group_rows(page.blocks),got)
             if os.getenv('V2_NUMBER_SHAPE','1')!='0':v2_registry.fix_number_shape(m.client,rec,page,group_rows(page.blocks),got,chat)
             if got and os.getenv('V2_SYNC_TAXNO','1')!='0':

@@ -99,3 +99,71 @@ def lookup(tax_id):
         except sqlite3.Error:
             LOG.warning('entrepreneur cache write failed', exc_info=True)
     return (name, addr) if name else None
+
+
+BRANCH_TAIL = re.compile(r'\s*\(?\s*(สำนักงานใหญ่|สาขา|head\s*office\b|branch\b).*$', re.I)
+HQ = re.compile(r'สำนักงานใหญ่|head\s*office|^0{5}$', re.I)
+
+
+def _branch(name, tax):
+    """The branch part the document prints (name tail or /00005 after the tax ID), and whether it is a sub-branch."""
+    m = BRANCH_TAIL.search(name or '') if isinstance(name, str) else None
+    tail = m.group(0).strip() if m else ''
+    code = tax.split('/', 1)[1].strip() if isinstance(tax, str) and '/' in tax else ''
+    sub = bool(tail and not HQ.search(tail)) or bool(code and not HQ.match(code))
+    return tail, sub
+
+
+def enrich_records(rec, schema, task, changes):
+    """Party records (creditor/debtor registers, 1.1.1): a record with a valid tax ID found by the entrepreneur API
+    takes the registered name (the printed branch kept), an address when it has none or is the head office, and a
+    PersonType when it has none. Thai marks split by PDF fonts are cleaned on every record first."""
+    from . import v2_register as G
+    from . import v2_validate as V
+    from .v2_exceptions import note
+    found = G.record_list_path(schema) if isinstance(schema, dict) else None
+    if not found or not isinstance(rec, dict):
+        return
+    path, _, keys = found
+    node = rec
+    for k in path:
+        node = node.get(k) if isinstance(node, dict) else None
+    if not isinstance(node, list):
+        return
+    nk, tk, ak, pk = keys['name'], keys['tax'], keys['addr'], keys['ptype']
+    base = '.'.join(path)
+    for i, r in enumerate(node):
+        if not isinstance(r, dict):
+            continue
+        for k in (nk, ak):
+            if k and isinstance(r.get(k), str) and (c := G.clean_thai(r[k])) != r[k]:
+                changes.append(note(f'{base}[{i}].{k}', r[k], c, 'thai_marks_fixed', 'pdf_text'))
+                r[k] = c
+    if not tk or not os.getenv('ENTREPRENEUR_API_KEY'):
+        return
+    ids = {i: V.tax_id_digits(str(r.get(tk) or '').split('/')[0]) for i, r in enumerate(node) if isinstance(r, dict)}
+    wanted = sorted({t for t in ids.values() if t})
+    if not wanted:
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(int(os.getenv('ENTREPRENEUR_CONCURRENCY', '4'))) as ex:
+        got = dict(zip(wanted, ex.map(lookup, wanted)))
+    mapping = G.ptype_mapping(task)
+    for i, tid in ids.items():
+        hit = got.get(tid) if tid else None
+        if not hit:
+            continue
+        r, (ename, eaddr) = node[i], hit
+        tail, sub = _branch(r.get(nk), r.get(tk))
+        if ename and nk:
+            new = f'{ename} {tail}'.strip() if tail and tail not in ename else ename
+            if new != r.get(nk):
+                changes.append(note(f'{base}[{i}].{nk}', r.get(nk), new, 'name_from_entrepreneur_api', 'entrepreneur_api'))
+                r[nk] = new
+        # the API holds the registered (head office) address; a sub-branch keeps its printed one unless it has none
+        if eaddr and ak and r.get(ak) != eaddr and (not r.get(ak) or not sub):
+            changes.append(note(f'{base}[{i}].{ak}', r.get(ak), eaddr, 'address_from_entrepreneur_api', 'entrepreneur_api'))
+            r[ak] = eaddr
+        if pk and mapping and r.get(pk) in (None, '') and ename:
+            changes.append(note(f'{base}[{i}].{pk}', r.get(pk), mapping[1], 'person_type_from_entrepreneur_api', 'entrepreneur_api'))
+            r[pk] = mapping[1]
