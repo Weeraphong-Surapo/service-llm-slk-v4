@@ -135,6 +135,33 @@ def _branch(name, tax):
     return tail, sub
 
 
+def _party_shape(schema):
+    """(path, keys, is_list) for party records the schema asks for: an array of records (registers), or one flat
+    object holding a name and a tax ID (a single party per document)."""
+    from . import v2_register as G
+    if not isinstance(schema, dict):
+        return None
+    found = G.record_list_path(schema)
+    if found:
+        return found[0], found[2], True
+    def walk(node, path):
+        if not isinstance(node, dict):
+            return None
+        props = node.get('properties') or {}
+        keys = {n: next((k for k in props if re.fullmatch(rx, k, re.I)), None) for n, rx in G.KEYS}
+        if path and keys['name'] and keys['tax']:
+            return path, keys, False
+        for k, v in props.items():
+            if (r := walk(v, path + (k,))):
+                return r
+        return None
+    return walk(schema, ())
+
+
+def _field(base, i, k):
+    return f'{base[:-1]}.{k}' if base.endswith('#') else f'{base}[{i}].{k}'
+
+
 def _sure_name(v, page):
     from .v2_verify import _on_page_text
     return page is not None and _on_page_text(v, page) >= 0.85
@@ -158,23 +185,25 @@ def enrich_records(rec, schema, task, changes, page=None):
     from . import v2_register as G
     from . import v2_validate as V
     from .v2_exceptions import note
-    found = G.record_list_path(schema) if isinstance(schema, dict) else None
+    found = _party_shape(schema)
     if not found or not isinstance(rec, dict):
         return
-    path, _, keys = found
+    path, keys, is_list = found
     node = rec
     for k in path:
         node = node.get(k) if isinstance(node, dict) else None
-    if not isinstance(node, list):
+    if is_list and not isinstance(node, list) or not is_list and not isinstance(node, dict):
         return
-    nk, tk, ak, pk = keys['name'], keys['tax'], keys['addr'], keys['ptype']
     base = '.'.join(path)
+    if not is_list:  # one party as a flat object (a single-creditor invoice read for 1.1.1)
+        node, base = [node], base + '#'
+    nk, tk, ak, pk = keys['name'], keys['tax'], keys['addr'], keys['ptype']
     for i, r in enumerate(node):
         if not isinstance(r, dict):
             continue
         for k in (nk, ak):
             if k and isinstance(r.get(k), str) and (c := G.clean_thai(r[k])) != r[k]:
-                changes.append(note(f'{base}[{i}].{k}', r[k], c, 'thai_marks_fixed', 'pdf_text'))
+                changes.append(note(_field(base, i, k), r[k], c, 'thai_marks_fixed', 'pdf_text'))
                 r[k] = c
     if not tk or not os.getenv('ENTREPRENEUR_API_KEY'):
         return
@@ -205,11 +234,11 @@ def enrich_records(rec, schema, task, changes, page=None):
         if name_unsure and ename:
             new = f'{ename} {tail}'.strip() if tail and tail not in ename else ename
             if new != r.get(nk):
-                changes.append(note(f'{base}[{i}].{nk}', r.get(nk), new, 'name_from_entrepreneur_api', 'entrepreneur_api'))
+                changes.append(note(_field(base, i, nk), r.get(nk), new, 'name_from_entrepreneur_api', 'entrepreneur_api'))
                 r[nk] = new
         if addr_unsure and eaddr and r.get(ak) != eaddr and (blank(r.get(ak)) or not sub):
-            changes.append(note(f'{base}[{i}].{ak}', r.get(ak), eaddr, 'address_from_entrepreneur_api', 'entrepreneur_api'))
+            changes.append(note(_field(base, i, ak), r.get(ak), eaddr, 'address_from_entrepreneur_api', 'entrepreneur_api'))
             r[ak] = eaddr
         if ptype_empty and mapping and ename:
-            changes.append(note(f'{base}[{i}].{pk}', r.get(pk), mapping[1], 'person_type_from_entrepreneur_api', 'entrepreneur_api'))
+            changes.append(note(_field(base, i, pk), r.get(pk), mapping[1], 'person_type_from_entrepreneur_api', 'entrepreneur_api'))
             r[pk] = mapping[1]

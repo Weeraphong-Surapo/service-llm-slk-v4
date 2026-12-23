@@ -203,3 +203,16 @@ def test_creditor_record_values_the_page_shows_are_kept(tmp_path, monkeypatch):
     ch = []; E.enrich_records(rec, SCHEMA_111, TASK_111, ch, pg)
     assert rec['document']['records'][0] == shown                                   # printed and read: untouched
     assert misread['Name1'] == 'บริษัท ซัสโก้ จำกัด (มหาชน)' and misread['Address'] == '1 ถนนพระราม 3 กรุงเทพมหานคร'
+
+
+def test_single_party_object_is_filled_too(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    monkeypatch.setattr(E, '_fetch', lambda t: ('บริษัท เอสแอนด์ดี อินดัสทรี้ จำกัด', '56 ซอยบางกระดี่ 16 แขวงแสมดำ เขตบางขุนเทียน กรุงเทพมหานคร 10150'))
+    schema = {'type': 'object', 'properties': {'document': {'type': 'object', 'properties': {
+        k: {'anyOf': [{'type': 'string'}, {'type': 'null'}]} for k in ('Code', 'Name1', 'TaxNo', 'Address', 'PersonType')}}}}
+    rec = {'document': {'Code': None, 'Name1': 'บริษัท เอสแอนด์ดี อินดัสทรี้ จำกัด', 'TaxNo': '0105516001101', 'Address': None, 'PersonType': None}}
+    ch = []; E.enrich_records(rec, schema, TASK_111, ch)
+    assert rec['document']['Address'].startswith('56 ซอยบางกระดี่') and rec['document']['PersonType'] == '1'
+    assert {c['field'] for c in ch} >= {'document.Address', 'document.PersonType'}
