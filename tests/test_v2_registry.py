@@ -314,3 +314,34 @@ def test_printed_name_of_another_company_takes_nothing(tmp_path, monkeypatch):
     assert recs[0]['Address'] is None and recs[0]['Telephone'] is None              # another company: tax ID misread
     assert recs[1]['Address'].endswith('10900') and recs[1]['Name1'] == 'บริษัท คอนอโค (ประเทศไทย) จำกัด'  # earlier name kept
     assert recs[2]['Address'].endswith('10900')                                        # English name matches
+
+
+def test_name_search_gives_tax_id_only_for_one_matching_company(tmp_path, monkeypatch):
+    E = _ptt(tmp_path, monkeypatch)
+    found = {'ปตท. บริหารธุรกิจค้าปลีก': [('0105516001101', 'บริษัท ปตท. บริหารธุรกิจค้าปลีก จำกัด'), ('0105537129565', 'บริษัท ปตท. บริหารธุรกิจค้าปลีกภาคใต้ จำกัด')],
+             'ทวิน': [('0105516001101', 'บริษัท ทวิน เอ จำกัด'), ('0105537129565', 'บริษัท ทวิน บี จำกัด')]}
+    monkeypatch.setattr(E, 'search', lambda n: next((v for k, v in found.items() if k in n), []))
+    recs = [{'Code': 'A', 'Name1': 'บริษัท ปตท. บริหารธุรกิจค้าปลีก จำกัด', 'TaxNo': None, 'Address': None, 'Telephone': None},
+            {'Code': 'B', 'Name1': 'บริษัท ทวิน จำกัด', 'TaxNo': None, 'Address': None},
+            {'Code': 'C', 'Name1': 'นายสมชาย ใจดี', 'TaxNo': None, 'Address': None}]
+    rec = {'document': {'records': recs}, 'assistant_message': None}
+    E.enrich_records(rec, SCHEMA_111, TASK_111, [])
+    assert recs[0]['TaxNo'] == '0105516001101' and recs[0]['Address'].endswith('10900') and recs[0]['Telephone'] == '02-7188189'
+    assert recs[1]['TaxNo'] is None and recs[2]['TaxNo'] is None        # no single exact company / a person
+    assert 'ฐานข้อมูลผู้ประกอบการ' in rec['assistant_message'] and 'ค้นชื่อ' in rec['assistant_message']
+
+
+def test_debtor_phone_printed_in_issuer_header_is_replaced(tmp_path, monkeypatch):
+    E = _ptt(tmp_path, monkeypatch)
+    schema = {'type': 'object', 'properties': {'document': {'type': 'object', 'properties': {
+        k: {'anyOf': [{'type': 'string'}, {'type': 'null'}]} for k in ('Code', 'Name1', 'BillAddress', 'TaxNo', 'Telephone')}}}}
+    pg = _vpage([('บริษัท ผู้ขาย จำกัด', (500, 40, 900, 70), 0.95), ('โทร./Tel : 0-2863-2217', (200, 130, 500, 160), 0.95),
+                 ('ชื่อลูกค้า', (80, 300, 200, 330), 0.95), ('บริษัท ปตท. บริหารธุรกิจค้าปลีก จำกัด', (220, 300, 600, 330), 0.95)])
+    rec = {'document': {'Code': None, 'Name1': 'บริษัท ปตท. บริหารธุรกิจค้าปลีก จำกัด', 'BillAddress': None, 'TaxNo': '0105516001101',
+                        'Telephone': '0-2863-2217'}, 'assistant_message': 'อ่านได้ครบ'}
+    E.enrich_records(rec, schema, '# 2.1.1 รายละเอียดลูกหนี้', [], pg)
+    assert rec['document']['Telephone'] == '02-7188189'
+    assert rec['assistant_message'].startswith('อ่านได้ครบ\n') and 'ผู้ออกเอกสาร' in rec['assistant_message']
+    rec2 = {'document': dict(rec['document'], Telephone='0-2863-2217')}
+    E.enrich_records(rec2, schema, '# 1.1.1 รายละเอียดเจ้าหนี้', [], pg)             # creditor: the header phone is theirs
+    assert rec2['document']['Telephone'] == '0-2863-2217'

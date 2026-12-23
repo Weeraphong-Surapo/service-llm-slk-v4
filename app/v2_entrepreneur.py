@@ -154,6 +154,65 @@ def info(tax_id):
     return got if got and got.get('name') else None
 
 
+def _search_db(path):
+    c = _db(path)
+    c.execute('CREATE TABLE IF NOT EXISTS entrepreneur_search(query TEXT PRIMARY KEY, data TEXT, fetched REAL)')
+    return c
+
+
+def search(name):
+    """[(tax ID, full name)] the API finds for a name (first page), [] when none; None when off or unreachable."""
+    q = re.sub(r'\s+', ' ', FORM_WORDS_SPACED.sub(' ', BRANCH_TAIL.sub('', name or ''))).strip()
+    if len(q.replace(' ', '')) < 3 or not os.getenv('ENTREPRENEUR_API_KEY'):
+        return None
+    path = _path()
+    if path and os.path.exists(path):
+        try:
+            with _lock, closing(_search_db(path)) as c:
+                row = c.execute('SELECT data, fetched FROM entrepreneur_search WHERE query=?', (q,)).fetchone()
+            if row and time.time() - row[1] < float(os.getenv('ENTREPRENEUR_CACHE_DAYS', '30')) * 86400:
+                return [tuple(x) for x in json.loads(row[0])]
+        except (sqlite3.Error, ValueError):
+            pass
+    import urllib.parse
+    url = (os.getenv('ENTREPRENEUR_API_URL') or DEFAULT_URL).rstrip('/') + '?' + urllib.parse.urlencode({'name': q})
+    req = urllib.request.Request(url, headers={'accept': 'application/json', 'X-API-Key': os.getenv('ENTREPRENEUR_API_KEY')})
+    try:
+        with urllib.request.urlopen(req, timeout=float(os.getenv('ENTREPRENEUR_TIMEOUT', '8'))) as r:
+            rows = json.load(r).get('data') or []
+    except urllib.error.HTTPError as e:
+        if e.code not in (404, 422):
+            LOG.warning('entrepreneur search failed: HTTP %s', e.code)
+            return None
+        rows = []
+    except Exception as e:
+        LOG.warning('entrepreneur search failed: %s', e.__class__.__name__)
+        return None
+    hits = [(str(x.get('registration')), full_name(x)) for x in rows if isinstance(x, dict)
+            and re.fullmatch(r'\d{13}', str(x.get('registration') or '')) and full_name(x)]
+    if path:
+        try:
+            with _lock, closing(_search_db(path)) as c, c:
+                c.execute('INSERT OR REPLACE INTO entrepreneur_search VALUES(?,?,?)', (q, json.dumps(hits, ensure_ascii=False), time.time()))
+        except sqlite3.Error:
+            LOG.warning('entrepreneur cache write failed', exc_info=True)
+    return hits
+
+
+def by_name(name):
+    """The tax ID of the one company whose name is the read name (company words and spacing aside, or 1-2
+    characters off); None when no hit or several (another company with a like name must not get its ID)."""
+    from .v2_register import PERSON
+    if not isinstance(name, str) or PERSON.match(name.strip()):
+        return None  # the API holds juristic persons only
+    hits = search(name) or []
+    exact = {t for t, n in hits if _core(n) == _core(name)}
+    if len(exact) == 1:
+        return exact.pop()
+    near = {t for t, n in hits if near_miss(name, n)}
+    return near.pop() if not exact and len(near) == 1 else None
+
+
 def lookup(tax_id):
     """(name, address) for a valid tax ID, or None."""
     got = info(tax_id)
@@ -226,6 +285,7 @@ def _sure_address(v, page):
     return bool(words) and sum(1 for w in words if w and w in text) / len(words) >= 0.85
 
 
+FORM_WORDS_SPACED = re.compile(r'ห้างหุ้นส่วนจำกัด|ห้างหุ้นส่วนสามัญ|ห้างหุ้นส่วน|บริษัท|จำกัด|\(?มหาชน\)?|หจก\.?|บจก\.?|บมจ\.?')
 FORM_WORDS = re.compile(r'ห้างหุ้นส่วนจำกัด|ห้างหุ้นส่วนสามัญ|ห้างหุ้นส่วน|บริษัท|จำกัด|มหาชน|หจก\.?|บจก\.?|บมจ\.?|[()\s]')
 
 
@@ -321,6 +381,51 @@ def same_party(read, api):
     return False
 
 
+def _buyer_task(task):
+    head = (task or '')[:300]
+    return bool(re.search(r'ลูกหนี้|ลูกค้า|ผู้ซื้อ|sold\s*to|bill\s*to|customer', head, re.I)) and 'เจ้าหนี้' not in head
+
+
+def _digits(s):
+    return re.sub(r'\D', '', s or '')
+
+
+def _issuer_phone(value, page):
+    """A number in the value is printed in the page header (top quarter) outside the customer box: the issuer's."""
+    from .v2_verify import _customer_box, _inside
+    box = _customer_box(page)
+    nums = {d[-8:] for d in re.findall(r'\d{8,}', re.sub(r'(?<=\d)[\s-](?=\d)', '', value or ''))}
+    if not nums:
+        return False
+    head = [_digits(b.text) for b in page.blocks if b.bbox[3] <= page.height * 0.25 and not (box and _inside(b, box))]
+    return any(n in h for n in nums for h in head)
+
+
+FIELD_TH = {'name': 'ชื่อ', 'tax': 'เลขภาษี', 'addr': 'ที่อยู่', 'tel': 'โทรศัพท์', 'email': 'อีเมล', 'ptype': 'ประเภทบุคคล'}
+
+
+def _summary(rec, notes):
+    """Tell the reviewer, in assistant_message, which fields came from the entrepreneur database or were removed."""
+    api = [n for n in notes if n.get('source') == 'entrepreneur_api']
+    gone = [n for n in notes if n.get('reason') == 'issuer_phone_removed']
+    if not (api or gone) or not isinstance(rec, dict) or 'assistant_message' not in rec:
+        return
+    fields = lambda ns: ', '.join(dict.fromkeys(re.sub(r'^.*[.\]]', '', n['field']) for n in ns))
+    parts = []
+    if api:
+        rows = {re.search(r'\[(\d+)\]', n['field']).group(1) for n in api if re.search(r'\[(\d+)\]', n['field'])}
+        where = f' ({len(rows)} รายการ)' if rows else ''
+        parts.append(f'เติม/แก้จากฐานข้อมูลผู้ประกอบการตามเลขภาษี{where}: {fields(api)}')
+        if any(n['reason'] == 'tax_id_from_entrepreneur_name_search' for n in api):
+            k = sum(1 for n in api if n['reason'] == 'tax_id_from_entrepreneur_name_search')
+            parts.append(f'เลขภาษี {k} รายการไม่มีในเอกสาร ได้จากการค้นชื่อในฐานข้อมูล ควรตรวจสอบ')
+    if gone:
+        parts.append('ลบโทรศัพท์ที่เป็นเบอร์ของผู้ออกเอกสาร (หัวกระดาษ) ออกจากข้อมูลลูกหนี้')
+    msg = ' | '.join(parts)
+    cur = rec.get('assistant_message')
+    rec['assistant_message'] = f'{cur.rstrip()}\n{msg}' if isinstance(cur, str) and cur.strip() else msg
+
+
 def enrich_records(rec, schema, task, changes, page=None):
     """Party records (1.1.1 creditors, 2.1.1 debtors; a register list or one flat object). Thai marks split by PDF
     fonts are cleaned first. Then a record with a valid tax ID found by the entrepreneur API takes the API value only
@@ -351,9 +456,28 @@ def enrich_records(rec, schema, task, changes, page=None):
             if k and isinstance(r.get(k), str) and (c := G.clean_thai(r[k])) != r[k]:
                 changes.append(note(_field(base, i, k), r[k], c, 'thai_marks_fixed', 'pdf_text'))
                 r[k] = c
-    if not tk or not os.getenv('ENTREPRENEUR_API_KEY'):
-        return
     blank = lambda v: not (isinstance(v, str) and v.strip())
+    first = len(changes)
+    telk, mailk = keys.get('tel'), keys.get('email')
+    if telk and page is not None and _buyer_task(task):
+        for i, r in enumerate(node):
+            if isinstance(r, dict) and not blank(r.get(telk)) and _issuer_phone(r[telk], page):
+                changes.append(note(_field(base, i, telk), r[telk], None, 'issuer_phone_removed', 'ocr'))
+                r[telk] = None  # the seller's number from the page header, not the debtor's
+    if not tk or not os.getenv('ENTREPRENEUR_API_KEY'):
+        _summary(rec, changes[first:])
+        return
+    # no tax ID printed: the one company the API finds by the read name gives it
+    ask = {i: r[nk] for i, r in enumerate(node) if isinstance(r, dict) and nk and not blank(r.get(nk)) and blank(r.get(tk))
+           and len(_core(r[nk])) >= 3}
+    if ask:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(int(os.getenv('ENTREPRENEUR_CONCURRENCY', '4'))) as ex:
+            ids = dict(zip(ask, ex.map(by_name, ask.values())))
+        for i, tid in ids.items():
+            if tid:
+                changes.append(note(_field(base, i, tk), node[i].get(tk), tid, 'tax_id_from_entrepreneur_name_search', 'entrepreneur_api'))
+                node[i][tk] = tid
     need = {}
     for i, r in enumerate(node):
         tid = V.tax_id_digits(str(r.get(tk) or '').split('/')[0]) if isinstance(r, dict) else None
@@ -369,13 +493,13 @@ def enrich_records(rec, schema, task, changes, page=None):
         if name_unsure or name_check or addr_unsure or addr_check or ptype_empty or contact_empty:
             need[i] = (tid, name_unsure, addr_unsure, ptype_empty)
     if not need:
+        _summary(rec, changes[first:])
         return
     from concurrent.futures import ThreadPoolExecutor
     wanted = sorted({t for t, *_ in need.values()})
     with ThreadPoolExecutor(int(os.getenv('ENTREPRENEUR_CONCURRENCY', '4'))) as ex:
         got = dict(zip(wanted, ex.map(info, wanted)))
     mapping = G.ptype_mapping(task)
-    telk, mailk = keys.get('tel'), keys.get('email')
     for i, (tid, name_unsure, addr_unsure, ptype_empty) in need.items():
         api = got.get(tid)
         if not api:
@@ -414,3 +538,4 @@ def enrich_records(rec, schema, task, changes, page=None):
             put(mailk, api['email'], 'email_from_entrepreneur_api')
         if ptype_empty and mapping and ename:
             put(pk, mapping[1], 'person_type_from_entrepreneur_api')
+    _summary(rec, changes[first:])
