@@ -213,6 +213,7 @@ def clean_thai(s):
     s = SPACED_AM.sub('', s)
     s = re.sub('\u0e4d([\u0e48-\u0e4b])\u0e32', '\\1\u0e33', s)  # nikhahit + tone + aa
     s = s.replace('\u0e4d\u0e32', '\u0e33').replace('\u0e40\u0e40', '\u0e41')
+    s = re.sub(r'(?<![\u0e01-\u0e4f])บริษ[\u0e4d\u0e34\u0e31]?ท(?![\u0e30-\u0e4f])', 'บริษัท', s)  # บริษํท / บริษท misread
     return s
 
 

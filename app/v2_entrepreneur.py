@@ -458,6 +458,20 @@ def enrich_records(rec, schema, task, changes, page=None):
                 r[k] = c
     blank = lambda v: not (isinstance(v, str) and v.strip())
     first = len(changes)
+    mapping = G.ptype_mapping(task)
+    if pk and mapping:
+        # an empty PersonType: from the name's title or company word, else a personal ID (first digit 1-8; juristic
+        # IDs start with 0) for a name with neither (a sole trader's shop name)
+        for i, r in enumerate(node):
+            if not isinstance(r, dict) or pk not in r or not blank(r.get(pk)):
+                continue
+            t = G.person_type(r.get(nk)) if nk else None
+            reason = 'person_type_from_name'
+            if t is None and tk and (d := V.tax_id_digits(str(r.get(tk) or '').split('/')[0])) and d[0] in '12345678':
+                t, reason = '0', 'person_type_from_personal_id'
+            if t is not None:
+                changes.append(note(_field(base, i, pk), r.get(pk), mapping[0] if t == '0' else mapping[1], reason, 'rule'))
+                r[pk] = mapping[0] if t == '0' else mapping[1]
     telk, mailk = keys.get('tel'), keys.get('email')
     if telk and page is not None and _buyer_task(task):
         for i, r in enumerate(node):
@@ -499,7 +513,6 @@ def enrich_records(rec, schema, task, changes, page=None):
     wanted = sorted({t for t, *_ in need.values()})
     with ThreadPoolExecutor(int(os.getenv('ENTREPRENEUR_CONCURRENCY', '4'))) as ex:
         got = dict(zip(wanted, ex.map(info, wanted)))
-    mapping = G.ptype_mapping(task)
     for i, (tid, name_unsure, addr_unsure, ptype_empty) in need.items():
         api = got.get(tid)
         if not api:

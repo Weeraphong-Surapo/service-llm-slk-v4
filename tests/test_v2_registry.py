@@ -345,3 +345,36 @@ def test_debtor_phone_printed_in_issuer_header_is_replaced(tmp_path, monkeypatch
     rec2 = {'document': dict(rec['document'], Telephone='0-2863-2217')}
     E.enrich_records(rec2, schema, '# 1.1.1 รายละเอียดเจ้าหนี้', [], pg)             # creditor: the header phone is theirs
     assert rec2['document']['Telephone'] == '0-2863-2217'
+
+
+def test_person_type_filled_from_title_company_word_or_personal_id(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    recs = [{'Code': 'A', 'Name1': 'บริษํท ตวงทองออยล์ จ ำกัด สาขาที่ 00001', 'TaxNo': None, 'PersonType': None},
+            {'Code': 'B', 'Name1': 'เจ.แพ็ค.ซัพพลาย', 'TaxNo': '3101800815976', 'PersonType': None},
+            {'Code': 'C', 'Name1': 'นาย อ ำนวย ลันดา', 'TaxNo': None, 'PersonType': None},
+            {'Code': 'D', 'Name1': 'เอกสารยกเลิก', 'TaxNo': None, 'PersonType': None},
+            {'Code': 'E', 'Name1': 'บริษัท ก จำกัด', 'TaxNo': None, 'PersonType': '0'}]
+    E.enrich_records({'document': {'records': recs}}, SCHEMA_111, TASK_111, [])
+    assert recs[0]['Name1'] == 'บริษัท ตวงทองออยล์ จำกัด สาขาที่ 00001'
+    assert [r['PersonType'] for r in recs] == ['1', '0', '0', None, '0']   # a read value is kept
+
+
+def test_invoice_buyer_address_that_is_the_issuers_or_partial_takes_api_address(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    api = '654 ถนนเพชรเกษม แขวงวัดท่าพระ เขตบางกอกใหญ่ กรุงเทพมหานคร 10600'
+    monkeypatch.setattr(E, '_fetch', lambda t: ('บริษัท พงษ์จิตต์ จำกัด', api))
+    pg = _vpage([('บริษัท พงษ์ศิริบรรจุภัณฑ์ จำกัด', (500, 40, 900, 70), 0.95),
+                 ('205 ซอยท่าข้าม 8 แขวงแสมดำ เขตบางขุนเทียน กรุงเทพฯ 10150', (400, 80, 990, 110), 0.95),
+                 ('ชื่อลูกค้า', (40, 300, 160, 340), 0.9), ('บริษัท พงษ์จิตต์ จำกัด', (200, 300, 600, 340), 0.95),
+                 ('แขวงวัดท่าพระ เขตบางกอกใหญ่ กรุงเทพฯ 10600', (200, 350, 600, 390), 0.9),
+                 ('เลขประจำตัวผู้เสียภาษี 0105516001101', (200, 400, 900, 440), 0.95)])
+    for read in ('205 ซอยท่าช้าง 8 แขวงแสนสุข เขตบางซื่อ กรุงเทพฯ 10150', 'แขวงวัดท่าพระ เขตบางกอกใหญ่ กรุงเทพฯ 10600'):
+        rec = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': 'บริษัท พงษ์จิตต์ จำกัด', 'buyer_address': read}}
+        R.fill('k', rec, [], pg)
+        assert rec['document']['buyer_address'] == api, read
+    seller = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': 'บริษัท พงษ์ศิริบรรจุภัณฑ์ จำกัด', 'buyer_address': None}}
+    R.fill('k', seller, [], pg)
+    assert seller['document']['buyer_address'] is None       # another printed company: the ID is not theirs

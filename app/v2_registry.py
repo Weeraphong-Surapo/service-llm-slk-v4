@@ -192,36 +192,69 @@ def fill(client, rec, changes, page=None):
         tid = V.tax_id_digits(node.get(tk))
         ak = next((k for k in node if isinstance(k, str) and ADDR_KEY.search(k)), None)
         name = lookup(client, tid)
+        named = False
         if name and v != name and not (isinstance(v, str) and v.strip() and (page is None or (shown(v) >= 0.6 and shown(v) >= shown(name)))):
-            node[nk] = name
+            node[nk] = name; named = True
             changes.append(note(V.path_str(holder + (nk,)), v, name, 'buyer_name_from_customer_registry', 'registry'))
             # the address was read from the same faded box: the registry address, when the page does not show the read one
             addr = _top('addresses', 'address', client, tid) if ak else None
             if addr and node.get(ak) != addr and not (isinstance(node.get(ak), str) and page is not None and _on_text(node[ak], page) >= 0.85):
                 changes.append(note(V.path_str(holder + (ak,)), node.get(ak), addr, 'buyer_address_from_customer_registry', 'registry'))
                 node[ak] = addr
-            continue
         if not tid:
             continue
-        # Not in the registry, or the registry did not settle it: when the page does not show the value well,
-        # the entrepreneur API answer for this tax ID takes its place. A value the page shows is never changed.
-        empty = not (isinstance(v, str) and v.strip())
+        # The entrepreneur API answer for this tax ID fills what is still empty or not sure. A value the page shows
+        # is kept, except a 1-2 character misreading of the name, and an address that is the issuer's (printed in
+        # the header), has no house number, or misreads the API address (same house number and postcode).
+        v = node.get(nk)
+        blank = not (isinstance(v, str) and v.strip())
+        name_unsure = not named and not name and (blank or (page is not None and shown(v) < 0.6))
         av = node.get(ak) if ak else None
         aempty = not (isinstance(av, str) and av.strip())
-        name_unsure = not name and (empty or (page is not None and shown(v) < 0.6))
-        addr_unsure = bool(ak) and (aempty or (page is not None and _on_text(av, page) < 0.85))
-        if not (name_unsure or addr_unsure):
-            continue
-        got = E.lookup(tid)
+        got = E.info(tid)
         if not got:
             continue
-        ename, eaddr = got
-        if name_unsure and ename and v != ename:
+        if not name_unsure and not blank and not E.same_party(v, got):
+            continue  # the printed buyer is not the tax ID owner: the ID is the other party's or misread
+        ename = got.get('name')
+        if ename and v != ename and not named and (name_unsure or E.near_miss(v, ename)):
             node[nk] = ename
             changes.append(note(V.path_str(holder + (nk,)), v, ename, 'buyer_name_from_entrepreneur_api', 'entrepreneur_api'))
-        if addr_unsure and eaddr and av != eaddr:
+        if not ak:
+            continue
+        eaddr = got.get('address')
+        bk = next((k for k in node if isinstance(k, str) and re.search(r'branch', k, re.I) and not re.search(r'name', k, re.I)), None)
+        code = re.sub(r'\D', '', str(node.get(bk) or '')) if bk else ''
+        if code and int(code) != 0:  # a buyer branch: its VAT address, else only an empty address is filled
+            br = (got.get('branches') or {}).get(code.zfill(5))
+            eaddr = br.get('address') if br else (eaddr if aempty else None)
+        if not eaddr or av == eaddr:
+            continue
+        unsure = aempty or (page is not None and _on_text(av, page) < 0.85)
+        wrong = not aempty and ((page is not None and _issuer_text(av, page)) or (not E.HOUSE_NO.match(av.strip()) and E.HOUSE_NO.match(eaddr)
+                 and (m := E.POSTCODE.search(av)) and m.group(1) in eaddr) or E.same_place(av, eaddr))
+        if unsure or wrong:
             node[ak] = eaddr
             changes.append(note(V.path_str(holder + (ak,)), av, eaddr, 'buyer_address_from_entrepreneur_api', 'entrepreneur_api'))
+
+
+def _issuer_text(v, page):
+    """The value is printed in the page header (top quarter, outside the customer box): the issuer's, not the buyer's."""
+    from . import v2_validate as V
+    from .v2_verify import _customer_box, _inside
+    from .v2_verify import _sim
+    box = _customer_box(page)
+    key = V.fold(v)[:25]
+    if len(key) < 12:
+        return False
+    for b in page.blocks:
+        if b.bbox[3] > page.height * 0.25 or (box and _inside(b, box)):
+            continue
+        t = V.fold(b.text)
+        i = t.find(key[:4])  # the house number and the start of the street, OCR noise allowed after it
+        if i >= 0 and _sim(key, t[i:i + len(key)]) >= 0.75:
+            return True
+    return False
 
 
 def _on_text(v, page):
