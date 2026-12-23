@@ -177,6 +177,33 @@ def _sure_address(v, page):
     return bool(words) and sum(1 for w in words if w and w in text) / len(words) >= 0.85
 
 
+FORM_WORDS = re.compile(r'ห้างหุ้นส่วนจำกัด|ห้างหุ้นส่วนสามัญ|ห้างหุ้นส่วน|บริษัท|จำกัด|มหาชน|หจก\.?|บจก\.?|บมจ\.?|[()\s]')
+
+
+def _core(name):
+    return FORM_WORDS.sub('', BRANCH_TAIL.sub('', name or ''))
+
+
+def _edits(a, b):
+    prev = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        cur = [i]
+        for j, y in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x != y)))
+        prev = cur
+    return prev[-1]
+
+
+def near_miss(read, api):
+    """The read name is the API name with a small misreading (1-2 characters, at most a fifth of the name), company
+    words, spaces and branch left out. Equal cores (spacing only) and other names (renamed companies) are not."""
+    a, b = _core(read), _core(api)
+    if len(a) < 4 or len(b) < 4 or a == b:
+        return False
+    d = _edits(a, b)
+    return d <= 2 and d * 5 <= max(len(a), len(b))
+
+
 def enrich_records(rec, schema, task, changes, page=None):
     """Party records (creditor/debtor registers, 1.1.1). Thai marks split by PDF fonts are cleaned first. Then a
     record with a valid tax ID found by the entrepreneur API takes the API value only for a field that is empty or
@@ -214,9 +241,10 @@ def enrich_records(rec, schema, task, changes, page=None):
         if not tid:
             continue
         name_unsure = bool(nk) and (blank(r.get(nk)) or not _sure_name(r[nk], page))
+        name_check = bool(nk) and not name_unsure  # shown: still checked for a small misreading against the API
         addr_unsure = bool(ak) and (blank(r.get(ak)) or not _sure_address(r[ak], page))
         ptype_empty = bool(pk) and blank(r.get(pk))
-        if name_unsure or addr_unsure or ptype_empty:
+        if name_unsure or name_check or addr_unsure or ptype_empty:
             need[i] = (tid, name_unsure, addr_unsure, ptype_empty)
     if not need:
         return
@@ -231,7 +259,7 @@ def enrich_records(rec, schema, task, changes, page=None):
             continue
         r, (ename, eaddr) = node[i], hit
         tail, sub = _branch(r.get(nk), r.get(tk))
-        if name_unsure and ename:
+        if ename and (name_unsure or near_miss(r.get(nk), ename)):
             new = f'{ename} {tail}'.strip() if tail and tail not in ename else ename
             if new != r.get(nk):
                 changes.append(note(_field(base, i, nk), r.get(nk), new, 'name_from_entrepreneur_api', 'entrepreneur_api'))

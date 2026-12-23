@@ -216,3 +216,23 @@ def test_single_party_object_is_filled_too(tmp_path, monkeypatch):
     ch = []; E.enrich_records(rec, schema, TASK_111, ch)
     assert rec['document']['Address'].startswith('56 ซอยบางกระดี่') and rec['document']['PersonType'] == '1'
     assert {c['field'] for c in ch} >= {'document.Address', 'document.PersonType'}
+
+
+def test_near_miss_names():
+    from app.v2_entrepreneur import near_miss
+    assert near_miss('บริษัท เอสแอนด์ดี อินดัสทรีจำกัด', 'บริษัท เอสแอนด์ดี อินดัสทรี้ จำกัด')
+    assert near_miss('บริษัท ลิสซิ่งกสิกรไทย จำกัด', 'บริษัท ลีสซิ่งกสิกรไทย จำกัด')
+    assert not near_miss('บริษัท เพาเวอร์ บาย จำกัด', 'บริษัท เพาเวอร์บาย จำกัด')                # spacing only
+    assert not near_miss('บริษัท สยามสหบริการ จำกัด (มหาชน)', 'บริษัท ซัสโก้ จำกัด (มหาชน)')      # renamed
+    assert not near_miss('บริษัท สตาร์โฮลดิ้งส์ จำกัด สาขาซีเอ', 'บริษัท สตาร์โฮลดิ้งส์ จำกัด')     # branch only
+
+
+def test_shown_name_with_small_misreading_takes_api_name(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    monkeypatch.setattr(E, '_fetch', lambda t: ('บริษัท สรรพสินค้าเซ็นทรัล จำกัด', None))
+    pg = _vpage([('บริษัท สรรพสินค้าเซ็ลทรัล จำกัด สาขาพระราม 2', (40, 300, 600, 340), 0.95), ('x', (10, 2800, 20, 2810), 0.9)])
+    rec = {'document': {'records': [{'Code': 'A', 'Name1': 'บริษัท สรรพสินค้าเซ็ลทรัล จำกัด สาขาพระราม 2', 'TaxNo': '0105516001101'}]}}
+    E.enrich_records(rec, SCHEMA_111, TASK_111, [], pg)
+    assert rec['document']['records'][0]['Name1'] == 'บริษัท สรรพสินค้าเซ็นทรัล จำกัด สาขาพระราม 2'
