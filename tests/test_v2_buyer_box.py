@@ -43,3 +43,8 @@ def test_hook_runs_in_the_verified_pipeline():
     import inspect
     from app import invoice_v2
     assert 'v2_buyer_box.fix(rec,page)' in inspect.getsource(invoice_v2.verified_extract)
+
+
+def test_province_address_keeps_the_printed_words():
+    assert B._render('เลขที่ 53', ('ประชาธิปัตย์', 'ธัญบุรี', 'ปทุมธานี'), '12130', 'เลขที่ 53 ตำบลประชาพิจิตร อำเภอเลียบ จังหวัดปทุมธานี 12130') \
+        == 'เลขที่ 53 ตำบลประชาธิปัตย์ อำเภอธัญบุรี จังหวัดปทุมธานี 12130'

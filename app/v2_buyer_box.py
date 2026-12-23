@@ -81,8 +81,10 @@ def _render(head, area, zipcode, vlm):
     if p == 'กรุงเทพมหานคร':
         prov = (BKK.search(vlm or '') or [None])[0] or 'กรุงเทพมหานคร'
         tail = f'แขวง{t} เขต{a} {prov} {zipcode}'
-    else:
-        tail = f'ต.{t} อ.{a} จ.{p} {zipcode}'
+    else:  # the words the reading used: ตำบล/อำเภอ/จังหวัด spelled out as printed, else the short forms
+        v = vlm or ''
+        tail = (f"{'ตำบล' if 'ตำบล' in v else 'ต.'}{t} {'อำเภอ' if 'อำเภอ' in v else 'อ.'}{a} "
+                f"{'จังหวัด' if 'จังหวัด' in v else 'จ.'}{p} {zipcode}")
     return f'{head} {tail}'.strip() if head else tail
 
 
