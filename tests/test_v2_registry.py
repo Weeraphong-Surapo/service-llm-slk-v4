@@ -236,3 +236,15 @@ def test_shown_name_with_small_misreading_takes_api_name(tmp_path, monkeypatch):
     rec = {'document': {'records': [{'Code': 'A', 'Name1': 'บริษัท สรรพสินค้าเซ็ลทรัล จำกัด สาขาพระราม 2', 'TaxNo': '0105516001101'}]}}
     E.enrich_records(rec, SCHEMA_111, TASK_111, [], pg)
     assert rec['document']['records'][0]['Name1'] == 'บริษัท สรรพสินค้าเซ็นทรัล จำกัด สาขาพระราม 2'
+
+
+def test_debtor_bill_address_is_filled(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    monkeypatch.setattr(E, '_fetch', lambda t: ('บริษัท ก จำกัด', '1 ถนนพระราม 2 แขวงแสมดำ เขตบางขุนเทียน กรุงเทพมหานคร 10150'))
+    schema = {'type': 'object', 'properties': {'document': {'type': 'object', 'properties': {
+        k: {'anyOf': [{'type': 'string'}, {'type': 'null'}]} for k in ('Code', 'Name1', 'Name2', 'BillAddress', 'TaxNo', 'PersonType')}}}}
+    rec = {'document': {'Code': None, 'Name1': None, 'Name2': None, 'BillAddress': None, 'TaxNo': '0105516001101', 'PersonType': None}}
+    E.enrich_records(rec, schema, TASK_111, [])
+    assert rec['document']['Name1'] == 'บริษัท ก จำกัด' and rec['document']['BillAddress'].endswith('10150')

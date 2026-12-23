@@ -135,22 +135,33 @@ def _branch(name, tax):
     return tail, sub
 
 
+PARTY_ADDR = re.compile(r'(bill_?|billing_?|tax_?)?address_?1?', re.I)
+
+
 def _party_shape(schema):
     """(path, keys, is_list) for party records the schema asks for: an array of records (registers), or one flat
     object holding a name and a tax ID (a single party per document)."""
     from . import v2_register as G
     if not isinstance(schema, dict):
         return None
+    def with_addr(keys, props):  # debtor schemas (2.1.1) name it BillAddress
+        if not keys['addr']:
+            keys = {**keys, 'addr': next((k for k in props if PARTY_ADDR.fullmatch(k)), None)}
+        return keys
     found = G.record_list_path(schema)
     if found:
-        return found[0], found[2], True
+        def items(node, path):
+            for k in path:
+                node = (node.get('properties') or {}).get(k) or {}
+            return (node.get('items') or {}).get('properties') or {}
+        return found[0], with_addr(found[2], items(schema, found[0])), True
     def walk(node, path):
         if not isinstance(node, dict):
             return None
         props = node.get('properties') or {}
         keys = {n: next((k for k in props if re.fullmatch(rx, k, re.I)), None) for n, rx in G.KEYS}
         if path and keys['name'] and keys['tax']:
-            return path, keys, False
+            return path, with_addr(keys, props), False
         for k, v in props.items():
             if (r := walk(v, path + (k,))):
                 return r
