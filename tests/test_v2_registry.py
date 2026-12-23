@@ -103,3 +103,40 @@ def test_number_shape_reread_fills_missing_and_short_numbers(tmp_path, monkeypat
     assert far['document']['doc_no'] == 'IVB471002'
     ok = {'document': {'doc_no': 'IVB4710020'}}
     R.fix_number_shape('k', ok, pg, [], [], lambda *a, **k: 1 / 0)          # fits: never re-read
+
+
+def test_entrepreneur_api_fills_unsure_name_and_address(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    calls = []
+    def fake(tid):
+        calls.append(tid)
+        return 'บริษัท พงษ์จิตต์ จำกัด', '654 ถนนเพชรเกษม'
+    monkeypatch.setattr(E, '_fetch', fake)
+    rec = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': None, 'buyer_address': ''}}
+    ch = []; R.fill('k1', rec, ch, _page())
+    assert rec['document']['buyer_name'] == 'บริษัท พงษ์จิตต์ จำกัด' and rec['document']['buyer_address'] == '654 ถนนเพชรเกษม'
+    assert {c['reason'] for c in ch} == {'buyer_name_from_entrepreneur_api', 'buyer_address_from_entrepreneur_api'}
+    rec2 = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': None, 'buyer_address': ''}}
+    R.fill('k1', rec2, [], _page()); assert calls == ['0105516001101']                         # second call served from cache
+    shown = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': 'บริษัท พงษ์จิตต์ จำกัด'}}
+    R.fill('k1', shown, [], _page()); assert shown['document']['buyer_name'] == 'บริษัท พงษ์จิตต์ จำกัด'  # page shows it: untouched
+
+
+def test_entrepreneur_api_off_or_failing_changes_nothing(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    rec = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': None}}
+    R.fill('k', rec, [], _page()); assert rec['document']['buyer_name'] is None                # no key: off
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    def boom(tid): raise TimeoutError()
+    monkeypatch.setattr(E, '_fetch', boom)
+    R.fill('k', rec, [], _page()); assert rec['document']['buyer_name'] is None                # error: skipped, not cached
+
+
+def test_entrepreneur_name_form():
+    from app import v2_entrepreneur as E
+    assert E.full_name({'legal_name': 'พงษ์จิตต์ จำกัด', 'juristic_type': 'บริษัทจำกัด'}) == 'บริษัท พงษ์จิตต์ จำกัด'
+    assert E.full_name({'legal_name': 'บริษัท เอ จำกัด (มหาชน)', 'juristic_type': 'บริษัทมหาชนจำกัด'}) == 'บริษัท เอ จำกัด (มหาชน)'
+    assert E.clean_address('654  ถนน แขวงก เขตเขตบางกอกใหญ่') == '654 ถนน แขวงก เขตบางกอกใหญ่'

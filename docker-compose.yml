@@ -45,6 +45,10 @@ services:
       V2_UPLOAD_STORE: ${V2_UPLOAD_STORE:-1}
       # Days to keep stored uploads; 0 = forever.
       V2_UPLOAD_RETENTION_DAYS: ${V2_UPLOAD_RETENTION_DAYS:-0}
+      # Entrepreneur lookup by tax ID: fills a buyer name/address the OCR cannot read and the registry does not know.
+      # Unset key = off.
+      ENTREPRENEUR_API_KEY: ${ENTREPRENEUR_API_KEY:-}
+      ENTREPRENEUR_API_URL: ${ENTREPRENEUR_API_URL:-https://seminar2515.com/api/entrepreneurs}
     volumes:
       - invoice-queue:/var/lib/invoice-queue
     networks:

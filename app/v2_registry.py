@@ -186,22 +186,42 @@ def fill(client, rec, changes, page=None):
     def shown(x):  # how well the page shows the name, company words (บริษัท/จำกัด) left out
         cx = _core(x)
         return max((_sim(cx, _core(b.text)) for b in page.blocks), default=0.0) if cx and page is not None else 0.0
+    from . import v2_entrepreneur as E
     for node, tk, nk, holder in _buyer_fields(rec):
         v = node.get(nk)
-        name = lookup(client, V.tax_id_digits(node.get(tk)))
-        if not name or v == name:
-            continue
-        if isinstance(v, str) and v.strip() and (page is None or (shown(v) >= 0.6 and shown(v) >= shown(name))):
-            continue
-        if name:
+        tid = V.tax_id_digits(node.get(tk))
+        ak = next((k for k in node if isinstance(k, str) and ADDR_KEY.search(k)), None)
+        name = lookup(client, tid)
+        if name and v != name and not (isinstance(v, str) and v.strip() and (page is None or (shown(v) >= 0.6 and shown(v) >= shown(name)))):
             node[nk] = name
             changes.append(note(V.path_str(holder + (nk,)), v, name, 'buyer_name_from_customer_registry', 'registry'))
             # the address was read from the same faded box: the registry address, when the page does not show the read one
-            ak = next((k for k in node if isinstance(k, str) and ADDR_KEY.search(k)), None)
-            addr = _top('addresses', 'address', client, V.tax_id_digits(node.get(tk))) if ak else None
+            addr = _top('addresses', 'address', client, tid) if ak else None
             if addr and node.get(ak) != addr and not (isinstance(node.get(ak), str) and page is not None and _on_text(node[ak], page) >= 0.85):
                 changes.append(note(V.path_str(holder + (ak,)), node.get(ak), addr, 'buyer_address_from_customer_registry', 'registry'))
                 node[ak] = addr
+            continue
+        if not tid:
+            continue
+        # Not in the registry, or the registry did not settle it: when the page does not show the value well,
+        # the entrepreneur API answer for this tax ID takes its place. A value the page shows is never changed.
+        empty = not (isinstance(v, str) and v.strip())
+        av = node.get(ak) if ak else None
+        aempty = not (isinstance(av, str) and av.strip())
+        name_unsure = not name and (empty or (page is not None and shown(v) < 0.6))
+        addr_unsure = bool(ak) and (aempty or (page is not None and _on_text(av, page) < 0.85))
+        if not (name_unsure or addr_unsure):
+            continue
+        got = E.lookup(tid)
+        if not got:
+            continue
+        ename, eaddr = got
+        if name_unsure and ename and v != ename:
+            node[nk] = ename
+            changes.append(note(V.path_str(holder + (nk,)), v, ename, 'buyer_name_from_entrepreneur_api', 'entrepreneur_api'))
+        if addr_unsure and eaddr and av != eaddr:
+            node[ak] = eaddr
+            changes.append(note(V.path_str(holder + (ak,)), av, eaddr, 'buyer_address_from_entrepreneur_api', 'entrepreneur_api'))
 
 
 def _on_text(v, page):
