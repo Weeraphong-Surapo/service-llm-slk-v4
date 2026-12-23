@@ -215,6 +215,33 @@ def near_miss(read, api):
     return d <= 2 and d * 5 <= max(len(a), len(b))
 
 
+HOUSE_NO = re.compile(r'^(?:เลขที่\s*)?(\d+(?:/\d+)?(?:-\d+)?)')
+POSTCODE = re.compile(r'(\d{5})\s*$')
+
+
+ABBR = ((r'ตำบล', 'ต.'), (r'อำเภอ', 'อ.'), (r'จังหวัด', 'จ.'), (r'ถนน', 'ถ.'), (r'ซอย', 'ซ.'), (r'หมู่ที่', 'หมู่'),
+        (r'กรุงเทพมหานคร|กรุงเทพฯ|กทม\.?', 'กทม'), (r'^เลขที่', ''))
+
+
+def _addr_key(a):
+    a = (a or '').strip()
+    for rx, to in ABBR:
+        a = re.sub(rx, to, a)
+    return re.sub(r'[\s.]', '', a)
+
+
+def same_place(read, api):
+    """The read address is the API (registered) address misread: the same house number and postcode, a real
+    difference (not abbreviations or spacing) and nothing the API leaves out (หมู่)."""
+    h1, h2 = HOUSE_NO.match((read or '').strip()), HOUSE_NO.match((api or '').strip())
+    p1, p2 = POSTCODE.search(read or ''), POSTCODE.search(api or '')
+    if not (h1 and h2 and p1 and p2 and h1.group(1) == h2.group(1) and p1.group(1) == p2.group(1)):
+        return False
+    if 'หมู่' in read and 'หมู่' not in api:
+        return False
+    return _addr_key(read) != _addr_key(api)
+
+
 def enrich_records(rec, schema, task, changes, page=None):
     """Party records (creditor/debtor registers, 1.1.1). Thai marks split by PDF fonts are cleaned first. Then a
     record with a valid tax ID found by the entrepreneur API takes the API value only for a field that is empty or
@@ -256,7 +283,8 @@ def enrich_records(rec, schema, task, changes, page=None):
         name_check = bool(nk) and not name_unsure  # shown: still checked for a small misreading against the API
         addr_unsure = bool(ak) and (blank(r.get(ak)) or not _sure_address(r[ak], page))
         ptype_empty = bool(pk) and blank(r.get(pk))
-        if name_unsure or name_check or addr_unsure or ptype_empty:
+        addr_check = bool(ak) and not addr_unsure
+        if name_unsure or name_check or addr_unsure or addr_check or ptype_empty:
             need[i] = (tid, name_unsure, addr_unsure, ptype_empty)
     if not need:
         return
@@ -277,7 +305,8 @@ def enrich_records(rec, schema, task, changes, page=None):
             if new != r.get(nk):
                 changes.append(note(_field(base, i, nk), r.get(nk), new, 'name_from_entrepreneur_api', 'entrepreneur_api'))
                 r[nk] = new
-        if addr_unsure and eaddr and r.get(ak) != eaddr and (blank(r.get(ak)) or not sub):
+        # unsure, or shown but the same house number and postcode as the API one (OCR misread the street/building)
+        if eaddr and r.get(ak) != eaddr and (blank(r.get(ak)) or not sub) and (addr_unsure or same_place(r.get(ak), eaddr)):
             changes.append(note(_field(base, i, ak), r.get(ak), eaddr, 'address_from_entrepreneur_api', 'entrepreneur_api'))
             r[ak] = eaddr
         if ptype_empty and mapping and ename:

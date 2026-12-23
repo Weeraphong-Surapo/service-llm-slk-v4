@@ -259,3 +259,19 @@ def test_branch_word_read_as_name_takes_api_name(tmp_path, monkeypatch):
     rec = {'document': {'records': [{'Code': 'A', 'Name1': 'สำนักงานใหญ่', 'TaxNo': '0105516001101'}]}}
     E.enrich_records(rec, SCHEMA_111, TASK_111, [], pg)
     assert rec['document']['records'][0]['Name1'] == 'บริษัท ทานตะวันอุตสาหกรรม จำกัด (มหาชน)'
+
+
+def test_shown_address_with_same_house_and_postcode_takes_api_address(tmp_path, monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('V2_REGISTRY_DB', str(tmp_path / 'c.sqlite'))
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    api = '90 อาคารซีดับเบิ้ลยู ทาวเวอร์ ชั้น 21 ห้อง เอ 2102 ถนนรัชดาภิเษก แขวงห้วยขวาง เขตห้วยขวาง กรุงเทพมหานคร 10310'
+    monkeypatch.setattr(E, '_fetch', lambda t: ('บริษัท มัลติเฟส คอร์เปอเรชั่น จำกัด', api))
+    read = 'เลขที่ 90 อาคารชิลีบิสซู ทาวเวอร์ ชั้น 21 ห้อง 10 2102 ถนนรัชดาภิเษก แขวงห้วยขวาง เขตห้วยขวาง กรุงเทพมหานคร 10310'
+    moved = '7 ถนนสุขุมวิท แขวงคลองตัน เขตคลองเตย กรุงเทพมหานคร 10110'
+    pg = _vpage([('บริษัท มัลติเฟส คอร์เปอเรชั่น จำกัด', (40, 200, 600, 240), 0.95), (read, (40, 300, 900, 340), 0.95),
+                 (moved, (40, 400, 900, 440), 0.95), ('x', (10, 2800, 20, 2810), 0.9)])
+    recs = [{'Code': 'A', 'Name1': 'บริษัท มัลติเฟส คอร์เปอเรชั่น จำกัด', 'TaxNo': '0105516001101', 'Address': read},
+            {'Code': 'B', 'Name1': 'บริษัท มัลติเฟส คอร์เปอเรชั่น จำกัด', 'TaxNo': '0105516001101', 'Address': moved}]
+    E.enrich_records({'document': {'records': recs}}, SCHEMA_111, TASK_111, [], pg)
+    assert recs[0]['Address'] == api and recs[1]['Address'] == moved   # another place printed: kept
