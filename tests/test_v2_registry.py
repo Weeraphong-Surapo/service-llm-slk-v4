@@ -378,3 +378,8 @@ def test_invoice_buyer_address_that_is_the_issuers_or_partial_takes_api_address(
     seller = {'document': {'buyer_tax_id': '0105516001101', 'buyer_name': 'บริษัท พงษ์ศิริบรรจุภัณฑ์ จำกัด', 'buyer_address': None}}
     R.fill('k', seller, [], pg)
     assert seller['document']['buyer_address'] is None       # another printed company: the ID is not theirs
+
+
+def test_placeholder_phone_is_no_number():
+    from app.v2_entrepreneur import _phone
+    assert _phone('999999999') is None and _phone('0') is None and _phone('02-7188189') == '02-7188189'

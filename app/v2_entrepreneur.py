@@ -78,7 +78,8 @@ def _with_form(name, kind):
 
 def _phone(v):
     v = re.sub(r'\s+', ' ', str(v or '')).strip()
-    return v if re.search(r'\d{6,}', re.sub(r'\D', '', v)) else None  # '0' and blanks are no number
+    d = re.sub(r'\D', '', v)
+    return v if len(d) >= 6 and not re.fullmatch(r'(\d)\1+', d) else None  # '0', blanks and placeholders (999999999)
 
 
 def parse(data):
@@ -106,7 +107,14 @@ def _cached(c, tax_id):
         return None
     data, at = row
     ttl = float(os.getenv('ENTREPRENEUR_CACHE_DAYS', '30')) if data else 1.0
-    return (json.loads(data) if data else {}) if time.time() - at < ttl * 86400 else None
+    if time.time() - at >= ttl * 86400:
+        return None
+    got = json.loads(data) if data else {}
+    if got:  # rows cached before a rule change: the phone checks again
+        got['phone'] = _phone(got.get('phone'))
+        for b in (got.get('branches') or {}).values():
+            b['telephone'] = _phone(b.get('telephone'))
+    return got
 
 
 def _fetch(tax_id):
