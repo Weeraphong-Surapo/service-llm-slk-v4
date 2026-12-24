@@ -14,10 +14,32 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import closing
+from contextvars import ContextVar
 
 LOG = logging.getLogger(__name__)
 _lock = threading.Lock()
 DEFAULT_URL = 'https://seminar2515.com/api/entrepreneurs'
+# (source, user) of the job being read, for the not-found history (set by the extract pipeline)
+MISS_CONTEXT: ContextVar = ContextVar('entrepreneur_miss_context', default=(None, None))
+
+
+def _miss(tax_id, name, status, note=None):
+    from . import v2_misses
+    source, user = MISS_CONTEXT.get()
+    v2_misses.record(tax_id, name, status, note, source, user)
+
+
+def known_missing(tax_id):
+    """The API answered 404 for this tax ID (cached), as opposed to an unreachable API."""
+    path = _path()
+    if not tax_id or not path or not os.path.exists(path):
+        return False
+    try:
+        with _lock, closing(_db(path)) as c:
+            row = c.execute('SELECT data FROM entrepreneurs2 WHERE tax_id=?', (tax_id,)).fetchone()
+        return bool(row) and row[0] is None
+    except sqlite3.Error:
+        return False
 HAS_FORM = re.compile(r'^(บริษัท|บจก|บมจ|ห้างหุ้นส่วน|หจก|ห้างหุ้นส่วนสามัญ)')
 
 
@@ -159,7 +181,11 @@ def info(tax_id):
                           (tax_id, json.dumps(got, ensure_ascii=False) if got else None, time.time()))
         except sqlite3.Error:
             LOG.warning('entrepreneur cache write failed', exc_info=True)
-    return got if got and got.get('name') else None
+    if got and got.get('name'):
+        from . import v2_misses
+        v2_misses.resolve(tax_id=tax_id)
+        return got
+    return None
 
 
 def _search_db(path):
@@ -211,14 +237,26 @@ def by_name(name):
     """The tax ID of the one company whose name is the read name (company words and spacing aside, or 1-2
     characters off); None when no hit or several (another company with a like name must not get its ID)."""
     from .v2_register import PERSON
-    if not isinstance(name, str) or PERSON.match(name.strip()):
+    if not isinstance(name, str):
+        return None
+    if PERSON.match(name.strip()):
+        _miss(None, name, 'not_found', 'บุคคลธรรมดา ไม่อยู่ในฐานข้อมูลนิติบุคคล')
         return None  # the API holds juristic persons only
-    hits = search(name) or []
+    hits = search(name)
+    if hits is None:
+        return None  # API off or unreachable: nothing known
     exact = {t for t, n in hits if _core(n) == _core(name)}
-    if len(exact) == 1:
-        return exact.pop()
     near = {t for t, n in hits if near_miss(name, n)}
-    return near.pop() if not exact and len(near) == 1 else None
+    found = exact if exact else near
+    if len(found) == 1:
+        from . import v2_misses
+        v2_misses.resolve(name=name)
+        return next(iter(found))
+    if len(found) > 1:
+        _miss(None, name, 'many', 'ชื่อตรงกันหลายราย: ' + ', '.join(sorted(found)[:5]))
+    else:
+        _miss(None, name, 'not_found', f'ไม่มีชื่อที่ตรงกัน (ชื่อใกล้เคียง {len(hits)} ราย)' if hits else 'ไม่พบชื่อนี้')
+    return None
 
 
 def lookup(tax_id):
@@ -523,13 +561,16 @@ def enrich_records(rec, schema, task, changes, page=None):
         got = dict(zip(wanted, ex.map(info, wanted)))
     for i, (tid, name_unsure, addr_unsure, ptype_empty) in need.items():
         api = got.get(tid)
-        if not api:
-            continue
         r = node[i]
+        if not api:
+            if known_missing(tid):
+                _miss(tid, r.get(nk) if nk else None, 'not_found')
+            continue
         # a name the page shows that is none of the company's names: the tax ID belongs to someone else (misread or
         # the other party's), so nothing is taken from it
         if not name_unsure and not same_party(r.get(nk), api):
             LOG.info('entrepreneur record skipped: printed name is not the tax ID owner (%s)', tid[:4] + '*' * 9)
+            _miss(tid, r.get(nk), 'name_mismatch', f"เจ้าของเลขภาษีคือ {api.get('name')}")
             continue
         ename = api.get('name')
         tail, sub = _branch(r.get(nk), r.get(tk))

@@ -213,8 +213,11 @@ def fill(client, rec, changes, page=None):
         aempty = not (isinstance(av, str) and av.strip())
         got = E.info(tid)
         if not got:
+            if E.known_missing(tid):
+                E._miss(tid, v if not blank else None, 'not_found')
             continue
         if not name_unsure and not blank and not E.same_party(v, got):
+            E._miss(tid, v, 'name_mismatch', f"เจ้าของเลขภาษีคือ {got.get('name')}")
             continue  # the printed buyer is not the tax ID owner: the ID is the other party's or misread
         ename = got.get('name')
         if ename and v != ename and not named and (name_unsure or E.near_miss(v, ename)):

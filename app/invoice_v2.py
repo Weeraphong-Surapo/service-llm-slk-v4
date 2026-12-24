@@ -676,6 +676,8 @@ def verified_extract(raw,shape,evidence,speed):
                     else:corrections.append({'page':n,'changes':changes})
         except Exception:
             logging.getLogger(__name__).warning('register text layer skipped',exc_info=True)
+    from app import v2_entrepreneur as _E
+    _E.MISS_CONTEXT.set(('OCR '+((shape[0] or '').strip().lstrip('#').strip().splitlines() or [''])[0][:60],(m.client or '')[:8] or None))
     for n,(rec,page) in enumerate(zip(recs,pages),1):
         changed={c['field'] for e in corrections if e['page']==n for c in e['changes']}
         try:
@@ -806,6 +808,43 @@ def admin_history_job(job_id:str,_:Admin):
 @app.get('/api/v2/admin/summary/daily',summary='Daily totals: jobs, pages, error rate, seconds per page, sum-check pass rate (admin)')
 def admin_daily(_:Admin,date_from:Day=None,date_to:Day=None):
     return history_service().daily(date_from,date_to)
+
+
+# ---- admin: entrepreneur lookups that found nothing ------------------------------------
+class MissIn(BaseModel):
+    model_config=ConfigDict(extra='ignore')
+    tax_id:str|None=Field(default=None,max_length=40)
+    name:str|None=Field(default=None,max_length=300)
+    status:Literal['found','not_found','many','name_mismatch','invalid','empty','error']
+    note:str|None=Field(default=None,max_length=300)
+
+
+class MissBatch(BaseModel):
+    rows:list[MissIn]=Field(max_length=1000)
+    source:str|None=Field(default=None,max_length=80)
+    user:str|None=Field(default=None,max_length=80)
+
+
+@app.post('/api/v2/admin/entrepreneur-misses',summary='Record lookups from another client (web Excel lookup): misses kept, finds resolve (admin)')
+def admin_misses_record(_:Admin,body:MissBatch):
+    from app import v2_misses
+    kept=0
+    for r in body.rows:
+        tid=re.sub(r'\D','',r.tax_id or '')
+        if r.status=='found':v2_misses.resolve(tax_id=tid or None,name=r.name)
+        elif r.status in v2_misses.STATUSES:
+            v2_misses.record(tid,r.name,r.status,r.note,body.source or 'web',body.user);kept+=1
+    return {'recorded':kept}
+
+
+@app.get('/api/v2/admin/entrepreneur-misses',summary='Entrepreneur lookups that found nothing, newest first (admin)')
+def admin_misses(_:Admin,date_from:Day=None,date_to:Day=None,
+                 status:Annotated[Literal['not_found','many','name_mismatch']|None,Query()]=None,
+                 source:Annotated[str|None,Query(max_length=80)]=None,q:Annotated[str|None,Query(max_length=100)]=None,
+                 person:Annotated[bool|None,Query(description='true = personal IDs/names only, false = juristic only')]=None,
+                 include_resolved:bool=False,limit:Annotated[int,Query(ge=1,le=1000)]=100,offset:Annotated[int,Query(ge=0)]=0):
+    from app import v2_misses
+    return v2_misses.listing(date_from,date_to,status,source,q,person,include_resolved,limit,offset)
 
 
 # ---- admin: stored uploads (one folder per day) ---------------------------------------
