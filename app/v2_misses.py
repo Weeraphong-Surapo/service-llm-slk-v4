@@ -58,7 +58,7 @@ def record(tax_id, name, status, note=None, source=None, user=None):
             c.execute('''INSERT INTO entrepreneur_misses VALUES(?,?,?,?,?,?,?,?,1,?,?,NULL)
                 ON CONFLICT(tax_id, name_key) DO UPDATE SET seen=seen+1, last_seen=excluded.last_seen,
                 status=excluded.status, note=COALESCE(excluded.note, note), name=COALESCE(excluded.name, name),
-                source=excluded.source, user=COALESCE(excluded.user, user), resolved_at=NULL''',
+                source=COALESCE(excluded.source, source), user=COALESCE(excluded.user, user), resolved_at=NULL''',
                       (tax_id, key, name, status, (note or '')[:300] or None, (source or '')[:80] or None,
                        (user or '')[:80] or None, int(is_person(tax_id, name)), now, now))
     except sqlite3.Error:

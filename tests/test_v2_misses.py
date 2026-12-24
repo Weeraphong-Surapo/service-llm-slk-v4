@@ -67,3 +67,18 @@ def test_admin_endpoints(monkeypatch):
     assert got['total'] == 2 and got['items'][0]['source'] == 'web Excel'
     c.post('/api/v2/admin/entrepreneur-misses', json={'rows': [{'tax_id': '0105540019953', 'status': 'found'}]}, headers={'X-API-Key': 'adm'})
     assert c.get('/api/v2/admin/entrepreneur-misses', headers={'X-API-Key': 'adm'}).json()['total'] == 1
+
+
+def test_name_search_misses_keep_the_job_source(monkeypatch):
+    from app import v2_entrepreneur as E
+    monkeypatch.setenv('ENTREPRENEUR_API_KEY', 'k')
+    monkeypatch.setattr(E, 'search', lambda n: [])
+    schema = {'type': 'object', 'properties': {'document': {'type': 'object', 'properties': {'records': {'type': 'array', 'items': {
+        'type': 'object', 'properties': {k: {'type': ['string', 'null']} for k in ('Code', 'Name1', 'TaxNo')}}}}}}}
+    E.MISS_CONTEXT.set(('OCR 1.1.1', 'abc'))
+    recs = [{'Code': str(i), 'Name1': f'สมาคมทดสอบ {i}', 'TaxNo': None} for i in range(6)]
+    E.enrich_records({'document': {'records': recs}}, schema, '', [])
+    items = M.listing()['items']
+    assert len(items) == 6 and {i['source'] for i in items} == {'OCR 1.1.1'}
+    M.record(None, 'สมาคมทดสอบ 0', 'not_found')            # a repeat without a source keeps the known one
+    assert next(i for i in M.listing()['items'] if i['name'] == 'สมาคมทดสอบ 0')['source'] == 'OCR 1.1.1'

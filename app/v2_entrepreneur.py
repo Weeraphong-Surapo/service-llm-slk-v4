@@ -532,8 +532,12 @@ def enrich_records(rec, schema, task, changes, page=None):
            and len(_core(r[nk])) >= 3}
     if ask:
         from concurrent.futures import ThreadPoolExecutor
+        ctx = MISS_CONTEXT.get()
+        def named(n):  # worker threads do not inherit the job's context: carry the history source/user over
+            MISS_CONTEXT.set(ctx)
+            return by_name(n)
         with ThreadPoolExecutor(int(os.getenv('ENTREPRENEUR_CONCURRENCY', '4'))) as ex:
-            ids = dict(zip(ask, ex.map(by_name, ask.values())))
+            ids = dict(zip(ask, ex.map(named, ask.values())))
         for i, tid in ids.items():
             if tid:
                 changes.append(note(_field(base, i, tk), node[i].get(tk), tid, 'tax_id_from_entrepreneur_name_search', 'entrepreneur_api'))
